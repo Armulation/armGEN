@@ -9,6 +9,7 @@
 // chip's samples as 16-bit, in <prefix>.<chip>), INPUT=1 (buttons pressed on a schedule), RAWOUT and
 // RAWFRAME (one frame's canvas), REGION (NTSC-U, NTSC-J or PAL instead of the game's first choice),
 // PPMOUT (the last frame as a picture)
+#include "../src/md/md.h"
 #include "../src/ms/ms.h"
 
 #include <math.h>
@@ -52,13 +53,105 @@ static void opllSample(double value) {
 	++opllSamples;
 }
 
+static FILE* opnOut;
+static uint64_t opnSamples;
+
+static void mdPsgSample(double value) {
+	sample(psgOut, value);
+	++psgSamples;
+}
+
+static void mdOpn2Sample(double left, double right) {
+	sample(opnOut, left);
+	sample(opnOut, right);
+	++opnSamples;
+}
+
 static const char* const regionNames[] = { "NTSC-J", "NTSC-U", "PAL" };
 static const char* const boardNames[] = { "", "Sega", "Codemasters", "Korea", "Zemina", "Zemina_Nemesis", "Janggun", "Hicom", "pak4", "Hap2000", "K188in1" };
 
+static int megaDrive(const char* path, uint64_t count) {
+	FILE* file = fopen(path, "rb");
+	if (!file) {
+		fprintf(stderr, "can't open %s\n", path);
+		return 1;
+	}
+	static u8 rom[64 << 20];
+	size_t const size = fread(rom, 1, sizeof(rom), file);
+	fclose(file);
+	int region = -1;
+	if (getenv("REGION")) {
+		for (int n = 0; n < 3; ++n) {
+			region = !strcmp(getenv("REGION"), regionNames[n]) ? n : region;
+		}
+	}
+	md.psgSample = mdPsgSample;
+	md.opn2Sample = mdOpn2Sample;
+	const char* name = strrchr(path, '/') ? strrchr(path, '/') + 1 : path;
+	if (!mdLoad(rom, size, name, region)) {
+		fprintf(stderr, "can't load the game\n");
+		return 1;
+	}
+	printf("board=%s region=%s\n", "", regionNames[md.region]);
+	FILE* frameLog = getenv("FRAMELOG") ? fopen(getenv("FRAMELOG"), "w") : NULL;
+	if (getenv("AUDIOOUT")) {
+		char out[4096];
+		snprintf(out, sizeof(out), "%s.PSG", getenv("AUDIOOUT"));
+		psgOut = fopen(out, "wb");
+		snprintf(out, sizeof(out), "%s.YM2612", getenv("AUDIOOUT"));
+		opnOut = fopen(out, "wb");
+	}
+	bool const pressing = getenv("INPUT") != NULL;
+	size_t const pixels = (size_t) MD_SCREEN_WIDTH * md.rows;
+	uint64_t videoHash = 0;
+	for (uint64_t frame = 0; frame < count; ++frame) {
+		// Start, A, Right, B and C, and Down in turn, every four seconds.
+		unsigned const phase = (unsigned) (frame % 240);
+		md.pads[0] = md.pads[1] = 0;
+		if (pressing) {
+			md.pads[0] = (phase >= 60 && phase < 66 ? MD_START : 0) | (phase >= 120 && phase < 126 ? MD_A : 0) | (phase >= 150 && phase < 170 ? MD_RIGHT : 0) |
+			             (phase >= 180 && phase < 186 ? MD_B | MD_C : 0) | (phase >= 200 && phase < 220 ? MD_DOWN : 0);
+		}
+		mdRunFrame();
+		videoHash = fnv(14695981039346656037ull, md.picture, pixels * sizeof(u32));
+		if (frameLog) {
+			fprintf(frameLog, "%llu %016llx\n", (unsigned long long) (frame + 1), (unsigned long long) videoHash);
+		}
+		if (getenv("RAWOUT") && frame + 1 == strtoull(getenv("RAWFRAME"), NULL, 10)) {
+			FILE* out = fopen(getenv("RAWOUT"), "wb");
+			if (out) {
+				fwrite(md.picture, sizeof(u32), pixels, out);
+				fclose(out);
+			}
+		}
+	}
+	if (getenv("PPMOUT")) {
+		FILE* out = fopen(getenv("PPMOUT"), "wb");
+		if (out) {
+			// Every fifth dot and every other row: about the size of the screen.
+			fprintf(out, "P6 %d %d 255\n", MD_SCREEN_WIDTH / 5, (int) md.rows / 2);
+			for (u32 y = 0; y < md.rows / 2; ++y) {
+				for (u32 x = 0; x < MD_SCREEN_WIDTH / 5; ++x) {
+					u32 const c = mdColor(md.picture[y * 2 * MD_SCREEN_WIDTH + x * 5]);
+					u8 const rgb[3] = { (u8) (c >> 16), (u8) (c >> 8), (u8) c };
+					fwrite(rgb, 1, 3, out);
+				}
+			}
+			fclose(out);
+		}
+	}
+	printf("frames=%llu video=%016llx audio=%016llx PSG=%llu YM2612=%llu\n", (unsigned long long) count, (unsigned long long) videoHash,
+	       (unsigned long long) audioHash, (unsigned long long) psgSamples, (unsigned long long) opnSamples);
+	return 0;
+}
+
 int main(int argc, char** argv) {
 	if (argc != 4) {
-		fprintf(stderr, "usage: genrun ms|gg game frames\n");
+		fprintf(stderr, "usage: genrun ms|gg|md game frames\n");
 		return 2;
+	}
+	if (!strcmp(argv[1], "md")) {
+		return megaDrive(argv[2], strtoull(argv[3], NULL, 10));
 	}
 	bool const gg = !strcmp(argv[1], "gg");
 	FILE* file = fopen(argv[2], "rb");

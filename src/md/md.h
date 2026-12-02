@@ -1,0 +1,336 @@
+/* Copyright (c) 2004-2025 ares team, Near et al
+ * Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ * Ported from ares (ISC); see LICENSES/ISC-ares.txt. */
+#ifndef ARMGEN_MD_H
+#define ARMGEN_MD_H
+
+#include "../common.h"
+#include "../m68k.h"
+#include "../sn76489.h"
+#include "../ym2612.h"
+#include "../z80.h"
+
+#include <setjmp.h>
+
+// Sega Mega Drive, ares's (ares/md). The 68000 drives: the Z80, the two sound chips and the VDP each
+// keep a clock and are run when the 68000's passes theirs, until they are ahead again, which is the
+// order ares's threads run in. The VDP stops between its slots and the Z80 anywhere in an instruction
+// (apu.c), as they do there.
+
+enum { MD_NTSC_J, MD_NTSC_U, MD_PAL };
+enum { MD_ACTIVE_CPU, MD_ACTIVE_APU, MD_ACTIVE_VDP };
+enum { MD_BUS_APU = 1 << 0, MD_BUS_VDPFIFO = 1 << 1, MD_BUS_VDPDMA = 1 << 2 };
+enum { MD_IRQ_RESET, MD_IRQ_EXTERNAL, MD_IRQ_HBLANK, MD_IRQ_VBLANK };
+enum {
+	MD_UP = 1 << 0, MD_DOWN = 1 << 1, MD_LEFT = 1 << 2, MD_RIGHT = 1 << 3, MD_A = 1 << 4, MD_B = 1 << 5, MD_C = 1 << 6, MD_START = 1 << 7,
+	MD_X = 1 << 8, MD_Y = 1 << 9, MD_Z = 1 << 10, MD_MODE = 1 << 11,
+};
+enum { MD_SCREEN_WIDTH = 1495 };
+
+struct MdPixel {
+	u8 color, priority, backdrop;
+};
+
+struct MdVdpSlot {
+	u8 target;    // read/write flag and the VRAM/VSRAM/CRAM select
+	u32 address;
+	u16 data;
+	u8 upper, lower, latency;
+};
+
+struct MdU128 {
+	u64 lo, hi;
+};
+
+struct MdLayer {
+	u16 hscroll, vscroll, generatorAddress, nametableAddress;
+	struct {
+		u16 address, hmask, vmask, hscroll, vscroll;
+	} attributes;
+	struct MdPixel pixels[352];
+	struct MdU128 colors, extras;
+	u8 windowed[2];
+	struct {
+		u16 address;
+		u8 hflip, palette, priority;
+	} mappings[2];
+};
+
+struct MdVdp {
+	// Where its line is: the case to go on from (0: a new line), and what the line keeps between slots.
+	u32 pc;
+	i32 block, cycle;
+	bool den, top;
+
+	struct {
+		struct Sn76489 chip;
+		struct {
+			u8 volumeOverride, volumeChannel;
+		} test;
+		double volume[16];
+	} psg;
+
+	struct {
+		struct {
+			u8 enable, pending;
+		} external;
+		struct {
+			u8 enable, pending, counter, frequency;
+		} hblank;
+		struct {
+			u8 enable, pending, transitioned;
+		} vblank;
+		u8 delay;
+	} irq;
+
+	struct {
+		struct MdVdpSlot slot;
+	} prefetch;
+	struct {
+		struct MdVdpSlot slots[4];
+	} fifo;
+	struct {
+		u8 active, mode;
+		u32 source;
+		u16 length, data;
+		u8 wait, read, enable, preload;
+	} dma;
+
+	struct {
+		u8 hscrollMode;
+		u16 hscrollAddress;
+		u8 vscrollMode, nametableWidth, nametableHeight;
+	} layers;
+	struct {
+		struct {
+			u16 hoffset;
+			u8 hdirection;
+			u16 voffset;
+			u8 vdirection;
+		} latch, io;
+		u16 nametableAddress;
+	} window;
+	struct MdLayer layerA, layerB;
+
+	struct {
+		u16 generatorAddress, nametableAddress;
+		u8 collision, overflow;
+		struct MdPixel pixels[512];
+		struct {
+			u16 y;
+			u8 link, height, width;
+		} cache[80];
+		struct {
+			u8 valid, width, height;
+			u16 address;
+			u8 hflip, palette, priority;
+			u16 x;
+		} mappings[21];
+		u8 mappingCount, maskCheck, maskActive, patternIndex, patternSlice, patternCount;
+		u8 visible[20];
+		u8 visibleLink, visibleCount, visibleStop;
+		struct {
+			u8 disablePhase1, disablePhase2, disablePhase3;
+		} test;
+	} sprite;
+
+	struct {
+		struct {
+			u8 disableLayers, forceLayer;
+		} test;
+		// The line being drawn and where on it, as offsets into the canvas (-1: a blanked line).
+		i32 pixels, active;
+	} dac;
+
+	struct {
+		u16 memory[65536];
+		u8 mode, refreshing;
+	} vram;
+	struct {
+		u16 memory[40];
+	} vsram;
+	struct {
+		struct {
+			u8 active;
+			u16 data;
+		} bus;
+		u16 memory[64];
+	} cram;
+
+	struct {
+		u8 latch, target, ready, pending;
+		u32 address;
+		u8 increment;
+	} command;
+
+	struct {
+		u8 displayOverlayEnable, counterLatch, videoMode4, leftColumnBlank;
+		u8 videoMode5, overscan, displayEnable;
+		u8 backgroundColor;
+		u8 displayWidth, interlaceMode, shadowHighlightEnable, externalColorEnable, hsync, vsync, clockSelect;
+	} io;
+	struct {
+		u8 address;
+	} test;
+	struct {
+		u8 interlace, overscan;                       // each frame
+		u8 displayWidth, clockSelect, displayEnable;  // each line
+	} latch;
+	struct {
+		u16 counterLatchValue;
+		u8 hcounter;
+		u16 vcounter;
+		u8 field, hblank, vblank, refreshing, rambusy, edclkPos;
+		u16 topline, bottomline;
+	} state;
+};
+
+struct MdPort {
+	u8 control, dataLatch, dataLines, serialControl, serialTxBuffer, serialRxBuffer;
+	// The pad plugged in: 0 none, 1 Control Pad.
+	u8 device;
+	u8 select, yHold, upLatch, downLatch, xHold, leftLatch, rightLatch;
+};
+
+struct MdCart {
+	u16* rom;        // big-endian words, with a power of two of them allocated
+	u32 romSize;     // in words
+	u32 romMask;
+	u8* ram;         // the save RAM: words (two bytes each, high first) or bytes
+	u32 ramSize;     // in its units
+	u32 ramMask;
+	u8 ramMode;      // 0 none, 1 word, 2 upper, 3 lower
+	u32 sramAddr, sramSize;
+	u8 romBank[8];
+	u8 ramEnable, ramWritable, eepromEnable;
+};
+
+struct Md {
+	u8 region;
+	double frequency;
+	struct Thread cpuThread, apuThread, opn2Thread, vdpThread, psgThread;
+	u8 active;
+	struct {
+		u32 acquired;
+	} bus;
+
+	struct {
+		struct M68000 m68k;
+		u16 ram[32768];
+		struct {
+			u8 version, romEnable, vdpEnable[2];
+		} io;
+		struct {
+			int ram, external;
+		} refresh;
+		struct {
+			u32 interruptPending;
+			int stolenMcycles;
+		} state;
+		int cyclesUntilFullSync, minCyclesBetweenSyncs;
+	} cpu;
+
+	struct {
+		struct Z80 z80;
+		u8 ram[8192];
+		u8 nmiLine, intLine, resLine, busreqLine, busreqLatch;
+		u16 bank;
+		// An instruction stopped part way is run again from its start when the Z80 is next run: start is
+		// the Z80 as it was, and the first "done" things it does are skipped, its reads answered from
+		// the log (apu.c).
+		struct Z80 start;
+		bool running;        // an instruction is under way
+		u32 done, at;        // bus events finished in it; the one this run is at
+		u32 stage;           // where the event under way stopped (0: not started)
+		u32 logged, logAt;
+		u8 log[64];
+		jmp_buf yield;
+	} apu;
+
+	struct {
+		struct Ym2612 chip;
+		bool stepped;
+	} opn2;
+
+	struct MdVdp vdp;
+	struct MdPort ports[3];
+	struct MdCart cart;
+
+	// The picture: 1495 dots a line, as ares's screen has them (each a colour's index: see mdColor).
+	u32 rows;
+	u32* canvas;   // being drawn
+	u32* picture;  // the frame last finished
+	bool frame;
+
+	// What each pad holds down (MD_* bits), set by the frontend.
+	u32 pads[2];
+
+	void (*psgSample)(double sample);
+	void (*opn2Sample)(double left, double right);
+};
+
+extern struct Md md;
+
+// md.c
+bool mdLoad(const u8* rom, size_t size, const char* name, int region);  // region: MD_* or -1 to pick
+void mdUnload(void);
+void mdPower(bool reset);
+void mdRunFrame(void);
+void mdCpuWait(u32 clocks);
+u16 mdBusRead(unsigned upper, unsigned lower, u32 address, u16 data);
+void mdBusWrite(unsigned upper, unsigned lower, u32 address, u16 data);
+// The bus without the wait for the refresh, which the Z80 takes in its own steps: Begin gives the
+// clocks to wait (0: none, and no End).
+int mdBusRefreshBegin(u32 address);
+void mdBusRefreshEnd(u32 address);
+u16 mdBusAccessRead(unsigned upper, unsigned lower, u32 address, u16 data);
+void mdBusAccessWrite(unsigned upper, unsigned lower, u32 address, u16 data);
+void mdCartHblank(bool line);
+void mdCartVblank(bool line);
+u32 mdColor(u32 index);  // a dot of the picture as 0x00rrggbb
+
+static inline void mdCpuRaise(unsigned interrupt) {
+	md.cpu.state.interruptPending |= 1u << interrupt;
+}
+
+static inline bool mdCpuLower(unsigned interrupt) {
+	if (!(md.cpu.state.interruptPending >> interrupt & 1)) {
+		return false;
+	}
+	md.cpu.state.interruptPending &= ~(1u << interrupt);
+	return true;
+}
+
+// apu.c
+void mdApuRun(void);
+void mdApuPower(bool reset);
+void mdApuSetRES(unsigned line);
+u8 mdApuRead(u16 address);  // for the 68000, which holds the Z80's bus
+void mdApuWrite(u16 address, u8 data);
+
+static inline bool mdApuBusGrantedCPU(void) {
+	return md.apu.resLine & md.apu.busreqLatch;
+}
+
+static inline bool mdApuBusOwnerCPU(void) {
+	return md.apu.resLine & md.apu.busreqLine;
+}
+
+// vdp.c
+void mdVdpRun(void);
+void mdVdpPower(bool reset);
+void mdPsgRun(void);
+u16 mdVdpRead(unsigned upper, unsigned lower, u32 address, u16 data);
+void mdVdpWrite(unsigned upper, unsigned lower, u32 address, u16 data);
+void mdVdpIrqAcknowledge(unsigned level);
+// The data port in the steps the Z80 takes them in (it can stop while it waits).
+void mdVdpReadDataBegin(void);
+bool mdVdpPrefetchFull(void);
+u16 mdVdpReadDataEnd(void);
+void mdVdpWriteDataBegin(void);
+bool mdVdpFifoFull(void);
+void mdVdpWriteDataEnd(u16 data);
+
+#endif

@@ -1,0 +1,1699 @@
+/* Copyright (c) 2004-2025 ares team, Near et al
+ * Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ * Ported from ares (ISC); see LICENSES/ISC-ares.txt. */
+#include "md.h"
+
+#include <math.h>
+#include <string.h>
+
+// Yamaha YM7101, ares's (ares/md/vdp), with the SN76489 inside it.
+
+#define v md.vdp
+
+static inline u32 vcounter(void) {
+	return v.state.vcounter;
+}
+
+static inline u32 hcounter(void) {
+	return v.state.hcounter;
+}
+
+static inline bool displayEnable(void) {
+	return v.latch.displayEnable && !v.state.vblank;
+}
+
+static inline bool h40(void) {
+	return v.latch.displayWidth == 1;
+}
+
+static inline bool v28(void) {
+	return v.io.overscan == 0;
+}
+
+static inline bool v30(void) {
+	return v.io.overscan == 1;
+}
+
+static inline bool pal(void) {
+	return md.region == MD_PAL;
+}
+
+static inline u32 visibleHeight(void) {
+	return pal() ? 294 : 243;
+}
+
+// An 8-pixel row with its 4-bit pixels the other way round.
+static inline u32 hflip(u32 data) {
+	data = (data >> 16 & 0x0000ffff) | (data << 16 & 0xffff0000);
+	data = (data >> 8 & 0x00ff00ff) | (data << 8 & 0xff00ff00);
+	data = (data >> 4 & 0x0f0f0f0f) | (data << 4 & 0xf0f0f0f0);
+	return data;
+}
+
+// The 128-bit shift registers of a layer's fetched pixels.
+static inline void shiftIn(struct MdU128* x, u32 data) {
+	x->hi = x->hi << 32 | x->lo >> 32;
+	x->lo = x->lo << 32 | data;
+}
+
+// Four bits from "shift" up. A shift of 128 or more wraps, as it does in ares's build.
+static inline u32 shiftOut(const struct MdU128* x, u32 shift) {
+	shift &= 127;
+	if (shift >= 64) {
+		return (u32) (x->hi >> (shift - 64)) & 15;
+	}
+	return (u32) (shift ? x->lo >> shift | x->hi << (64 - shift) : x->lo) & 15;
+}
+
+// Memory.
+
+static void spriteWrite(u32 address, u16 data) {
+	u32 baseAddress = v.sprite.nametableAddress;
+	if (h40()) {
+		baseAddress &= ~0x1ffu;
+	}
+	address = (address - baseAddress) & 0xffff;
+	if (address >= (h40() ? 80u : 64u) * 8 / 2) {
+		return;
+	}
+	switch (address & 3) {
+	case 0:
+		v.sprite.cache[address >> 2].y = data & 0x3ff;
+		break;
+	case 1:
+		v.sprite.cache[address >> 2].link = data & 0x7f;
+		v.sprite.cache[address >> 2].height = data >> 8 & 3;
+		v.sprite.cache[address >> 2].width = data >> 10 & 3;
+		break;
+	}
+}
+
+static inline u32 vramOffset(u32 address) {
+	return ((address >> 1 & 0x7e00) | (address & 0x01fe) | (address >> 9 & 1)) & 0x7fff;
+}
+
+static inline u16 vramRead(u32 address) {
+	address &= 0xffff;
+	if (v.vram.mode == 0) {
+		return v.vram.memory[address & 0x7fff];
+	}
+	u16 word = v.vram.memory[vramOffset(address)];
+	u8 data = (u8) (address & 1 ? word >> 8 : word);
+	return (u16) (data << 8 | data);
+}
+
+static void vramWrite(u32 address, u16 data) {
+	address &= 0xffff;
+	if (v.vram.mode == 0) {
+		v.vram.memory[address & 0x7fff] = data;
+	} else {
+		u16* word = &v.vram.memory[vramOffset(address)];
+		*word = address & 1 ? (u16) ((*word & 0x00ff) | (data & 0xff) << 8) : (u16) ((*word & 0xff00) | (data & 0xff));
+	}
+	spriteWrite(address, data);
+}
+
+static inline u8 vramReadByte(u32 address) {
+	address &= 0x1ffff;
+	u16 word = vramRead(address >> 1);
+	return (u8) (address & 1 ? word : word >> 8);
+}
+
+static void vramWriteByte(u32 address, u8 data) {
+	address &= 0x1ffff;
+	u16 word = vramRead(address >> 1);
+	word = address & 1 ? (u16) ((word & 0xff00) | data) : (u16) ((word & 0x00ff) | data << 8);
+	vramWrite(address >> 1, word);
+}
+
+static inline u16 vsramRead(u32 address) {
+	address &= 63;
+	if (address >= 40) {
+		address = 0;
+	}
+	return v.vsram.memory[address];
+}
+
+static inline void vsramWrite(u32 address, u16 data) {
+	address &= 63;
+	if (address >= 40) {
+		return;
+	}
+	v.vsram.memory[address] = data & 0x7ff;
+}
+
+static inline u16 cramColor(u32 address) {
+	return v.cram.memory[address & 63];
+}
+
+static inline u16 cramRead(u32 address) {
+	u16 data = v.cram.memory[address & 63];
+	return (u16) (BITS(data, 0, 2) << 1 | BITS(data, 3, 5) << 5 | BITS(data, 6, 8) << 9);
+}
+
+static inline void cramWrite(u32 address, u16 data) {
+	data = (u16) (BITS(data, 1, 3) << 0 | BITS(data, 5, 7) << 3 | BITS(data, 9, 11) << 6);
+	v.cram.memory[address & 63] = data;
+	v.cram.bus.data = data;
+	v.cram.bus.active = 1;
+}
+
+// Interrupts.
+
+static void irqPoll(void) {
+	if (v.irq.delay) {
+		v.irq.delay--;
+		return;
+	}
+	if (v.irq.external.enable && v.irq.external.pending) {
+		mdCpuRaise(MD_IRQ_EXTERNAL);
+	} else {
+		mdCpuLower(MD_IRQ_EXTERNAL);
+	}
+	if (v.irq.hblank.enable && v.irq.hblank.pending) {
+		mdCpuRaise(MD_IRQ_HBLANK);
+	} else {
+		mdCpuLower(MD_IRQ_HBLANK);
+	}
+	if (v.irq.vblank.enable && v.irq.vblank.pending) {
+		mdCpuRaise(MD_IRQ_VBLANK);
+	} else {
+		mdCpuLower(MD_IRQ_VBLANK);
+	}
+}
+
+void mdVdpIrqAcknowledge(unsigned level) {
+	if (level == 2) {
+		v.irq.external.pending = 0;
+	}
+	if (level == 4) {
+		// Acknowledging the horizontal interrupt cancels a vertical one that came with it.
+		if (v.irq.vblank.pending && v.irq.vblank.enable) {
+			v.irq.vblank.pending = 0;
+		} else {
+			v.irq.hblank.pending = 0;
+		}
+	}
+	if (level == 6 && v.irq.vblank.enable) {
+		v.irq.vblank.pending = 0;
+	}
+}
+
+// The prefetch slot and the FIFO.
+
+static inline bool slotEmpty(const struct MdVdpSlot* slot) {
+	return !slot->upper && !slot->lower;
+}
+
+static inline bool slotFull(const struct MdVdpSlot* slot) {
+	return slot->upper && slot->lower;
+}
+
+static inline bool fifoEmpty(void) {
+	return slotEmpty(&v.fifo.slots[0]);
+}
+
+static inline bool fifoFull(void) {
+	return !slotEmpty(&v.fifo.slots[3]);
+}
+
+static bool prefetchRun(void) {
+	struct MdVdpSlot* slot = &v.prefetch.slot;
+	if (slotFull(slot)) {
+		return false;
+	}
+	if (v.command.target == 0 && v.vram.mode == 0) {
+		if (!slot->lower) {
+			slot->lower = 1;
+			slot->data = (u16) ((slot->data & 0xff00) | vramReadByte((v.command.address & ~1u) | 1));
+			return true;
+		}
+		if (!slot->upper) {
+			slot->data = (u16) ((slot->data & 0x00ff) | vramReadByte((v.command.address & ~1u) | 0) << 8);
+			slot->upper = 1;
+			v.command.ready = 1;
+			return true;
+		}
+	}
+	if (v.command.target == 0 && v.vram.mode == 1) {
+		slot->lower = 1;
+		slot->upper = 1;
+		u8 data = vramReadByte(v.command.address | 1);
+		slot->data = (u16) (data << 8 | data);
+		v.command.ready = 1;
+		return true;
+	}
+	if (v.command.target == 4) {
+		slot->lower = 1;
+		slot->upper = 1;
+		slot->data = vsramRead(v.command.address >> 1);
+		slot->data = (slot->data & 0x07ff) | (v.fifo.slots[0].data & 0xf800);
+		v.command.ready = 1;
+		return true;
+	}
+	if (v.command.target == 8) {
+		slot->lower = 1;
+		slot->upper = 1;
+		slot->data = cramRead(v.command.address >> 1);
+		slot->data = (slot->data & 0x0eee) | (v.fifo.slots[0].data & ~0x0eee);
+		v.command.ready = 1;
+		return true;
+	}
+	if (v.command.target == 12) {
+		slot->lower = 1;
+		slot->upper = 1;
+		slot->data = (u16) ((slot->data & 0xff00) | vramReadByte(v.command.address ^ 1));
+		slot->data = (u16) ((slot->data & 0x00ff) | (v.fifo.slots[0].data & 0xff00));
+		v.command.ready = 1;
+		return true;
+	}
+	slot->lower = 1;
+	slot->upper = 1;
+	v.command.ready = 1;
+	return true;
+}
+
+static inline void prefetchRead(unsigned target) {
+	if (target & 1) {
+		return;
+	}
+	v.prefetch.slot.upper = 0;
+	v.prefetch.slot.lower = 0;
+}
+
+static void fifoTick(void) {
+	for (int n = 0; n < 4; ++n) {
+		struct MdVdpSlot* slot = &v.fifo.slots[n];
+		if (!slotEmpty(slot) && slot->latency > 0) {
+			slot->latency--;
+		}
+	}
+}
+
+static void fifoAdvance(void) {
+	struct MdVdpSlot* slots = v.fifo.slots;
+	if (v.command.pending && v.dma.mode == 2) {
+		// A fill's data comes from the next slot if this one isn't a VRAM write (a late fetch).
+		v.dma.data = slots[0].target == 1 ? slots[0].data : slots[1].data;
+		v.dma.read = 1;
+		v.dma.wait = 0;
+	}
+	struct MdVdpSlot first = slots[0];
+	slots[0] = slots[1];
+	slots[1] = slots[2];
+	slots[2] = slots[3];
+	slots[3] = first;
+}
+
+static bool fifoRun(void) {
+	struct MdVdpSlot* slots = v.fifo.slots;
+	if (fifoEmpty()) {
+		return false;
+	}
+	if (slots[0].latency > 0) {
+		return false;
+	}
+	if (v.dma.active && v.dma.preload > 0) {
+		return false;
+	}
+	if (slots[0].target == 1 && v.vram.mode == 0) {
+		if (slots[0].lower) {
+			slots[0].lower = 0;
+			vramWriteByte(slots[0].address ^ 1, (u8) slots[0].data);
+			return true;
+		}
+		if (slots[0].upper) {
+			slots[0].upper = 0;
+			vramWriteByte(slots[0].address, (u8) (slots[0].data >> 8));
+			fifoAdvance();
+			return true;
+		}
+	}
+	// A write to "VRAM read" does nothing but take the time of one.
+	if (slots[0].target == 0 && v.vram.mode == 0) {
+		if (slots[0].lower) {
+			slots[0].lower = 0;
+			return true;
+		}
+		if (slots[0].upper) {
+			slots[0].upper = 0;
+			fifoAdvance();
+			return true;
+		}
+	}
+	if (slots[0].target == 1 && v.vram.mode == 1) {
+		vramWriteByte(slots[0].address | 1, (u8) slots[0].data);
+	} else if (slots[0].target == 3) {
+		cramWrite(slots[0].address >> 1, slots[0].data);
+	} else if (slots[0].target == 5) {
+		vsramWrite(slots[0].address >> 1, slots[0].data);
+	}
+	slots[0].lower = 0;
+	slots[0].upper = 0;
+	fifoAdvance();
+	return true;
+}
+
+// Into the first empty slot; the caller has waited for one.
+static void fifoWrite(unsigned target, u32 address, u16 data) {
+	for (int n = 0; n < 4; ++n) {
+		struct MdVdpSlot* slot = &v.fifo.slots[n];
+		if (slotEmpty(slot)) {
+			slot->target = (u8) target;
+			slot->address = address;
+			slot->data = data;
+			slot->upper = 1;
+			slot->lower = 1;
+			slot->latency = 2;
+			return;
+		}
+	}
+}
+
+// DMA.
+
+// Whether the 68000's bus is taken now for a transfer from it.
+static void dmaSynchronize(void) {
+	if (v.command.pending && !v.dma.wait && v.dma.mode <= 1) {
+		v.dma.active = 1;
+		md.bus.acquired |= MD_BUS_VDPDMA;
+	} else {
+		v.dma.active = 0;
+		md.bus.acquired &= ~(u32) MD_BUS_VDPDMA;
+	}
+}
+
+static void dmaFetch(void) {
+	if (v.dma.active && !v.dma.read) {
+		u32 address = (v.dma.mode & 1) << 23 | v.dma.source << 1;
+		v.dma.data = mdBusRead(1, 1, address & 0xffffff, 0);
+		v.dma.read = 1;
+	}
+}
+
+static inline void dmaNext(void) {
+	v.dma.source = (v.dma.source & ~0xffffu) | ((v.dma.source + 1) & 0xffff);
+	v.command.address = (v.command.address + v.command.increment) & 0x1ffff;
+}
+
+static void dmaLoad(void) {
+	v.dma.read = 0;
+	fifoWrite(v.command.target, v.command.address, v.dma.data);
+	dmaNext();
+	if (--v.dma.length == 0) {
+		v.command.pending = 0;
+		v.dma.wait = 1;
+		v.dma.preload = 0;
+		dmaSynchronize();
+	}
+}
+
+static void dmaFill(void) {
+	switch (v.command.target) {
+	case 1:
+		vramWriteByte(v.command.address ^ 1, (u8) (v.dma.data >> 8));
+		break;
+	case 3:
+		cramWrite(v.command.address >> 1, v.dma.data);
+		break;
+	case 5:
+		vsramWrite(v.command.address >> 1, v.dma.data);
+		break;
+	}
+	v.state.rambusy = 1;
+	dmaNext();
+	if (--v.dma.length == 0) {
+		v.command.pending = 0;
+		v.dma.wait = 1;
+		dmaSynchronize();
+	}
+}
+
+// Within VRAM.
+static void dmaCopy(void) {
+	if (!v.dma.read) {
+		v.dma.read = 1;
+		v.dma.data = vramReadByte(v.dma.source ^ 1);
+		v.state.rambusy = 1;
+		return;
+	}
+	v.dma.read = 0;
+	vramWriteByte(v.command.address ^ 1, (u8) v.dma.data);
+	v.state.rambusy = 1;
+	dmaNext();
+	if (--v.dma.length == 0) {
+		v.command.pending = 0;
+		v.dma.wait = 1;
+		dmaSynchronize();
+	}
+}
+
+static bool dmaRun(void) {
+	if (v.command.pending && !v.dma.wait) {
+		if (v.dma.mode <= 1 && !fifoFull() && v.dma.read) {
+			dmaLoad();
+			return true;
+		} else if (v.dma.mode == 2 && fifoEmpty() && !v.state.rambusy) {
+			dmaFill();
+			return true;
+		} else if (v.dma.mode == 3 && !v.state.rambusy) {
+			dmaCopy();
+			return true;
+		}
+	}
+	return false;
+}
+
+// A free slot: the FIFO's, or else the prefetch's.
+static void slot(void) {
+	v.state.rambusy = 0;
+	if (!(v.state.rambusy = fifoRun())) {
+		v.state.rambusy = prefetchRun();
+	}
+}
+
+// The scroll layers and the window.
+
+static void hscrollFetch(void) {
+	if (!displayEnable()) {
+		slot();
+		return;
+	}
+	static const u32 mask[] = {0u, 7u, ~7u, ~0u};
+	u32 address = v.layers.hscrollAddress;
+	address += ((u8) vcounter() & mask[v.layers.hscrollMode]) << 1;
+	v.layerA.hscroll = vramRead(address++) & 0x3ff;
+	v.layerB.hscroll = vramRead(address++) & 0x3ff;
+}
+
+static void vscrollFetch(void) {
+	if (v.layers.vscrollMode == 1) {
+		return;
+	}
+	v.layerA.vscroll = vsramRead(0) & 0x3ff;
+	v.layerB.vscroll = vsramRead(1) & 0x3ff;
+}
+
+static void vscrollFetchColumn(i32 index) {
+	if (v.layers.vscrollMode == 0) {
+		return;
+	}
+	if (index == -1) {
+		// The left-most partial column takes the last two entries ANDed (a bug of the hardware).
+		u16 value = h40() ? vsramRead(38) & vsramRead(39) : 0;
+		v.layerA.vscroll = v.layerB.vscroll = value & 0x3ff;
+	} else {
+		u32 address = (u32) index << 1;
+		v.layerA.vscroll = vsramRead(address++) & 0x3ff;
+		v.layerB.vscroll = vsramRead(address++) & 0x3ff;
+	}
+}
+
+static void windowBegin(void) {
+	v.window.latch = v.window.io;
+}
+
+static void windowAttributesFetch(i32 attributesIndex) {
+	if (attributesIndex == -1) {
+		v.layerA.windowed[0] = 0;
+		v.layerA.windowed[1] = 0;
+		return;
+	}
+	i32 x = attributesIndex << 4;
+	i32 y = (i32) vcounter();
+	v.layerA.windowed[0] = v.layerA.windowed[1];
+	v.layerA.windowed[1] = ((x < v.window.latch.hoffset) ^ v.window.latch.hdirection) || ((y < v.window.latch.voffset) ^ v.window.latch.vdirection);
+	if (!v.layerA.windowed[1]) {
+		return;
+	}
+	v.layerA.attributes.address = (h40() ? v.window.nametableAddress & ~0x400 : v.window.nametableAddress) & 0x7fff;
+	v.layerA.attributes.hmask = h40() ? 63 : 31;
+	v.layerA.attributes.vmask = 31;
+	v.layerA.attributes.hscroll = 0;
+	v.layerA.attributes.vscroll = 0;
+}
+
+static void layerBegin(struct MdLayer* layer) {
+	memset(layer->pixels, 0, sizeof(layer->pixels));
+}
+
+static void layerAttributesFetch(struct MdLayer* layer) {
+	layer->attributes.address = layer->nametableAddress & 0x7fff;
+	layer->attributes.hmask = (u16) (32 * (1 + v.layers.nametableWidth) - 1);
+	layer->attributes.vmask = (u16) (32 * (1 + v.layers.nametableHeight) - 1);
+	layer->attributes.hscroll = layer->hscroll;
+	layer->attributes.vscroll = layer->vscroll;
+	// The prohibited height 2 is height 3 without a6.
+	if (v.layers.nametableHeight == 2) {
+		layer->attributes.vmask = (u16) ((32 * (1 + 3) - 1) & ~(1 << 6));
+	}
+	// The prohibited width 2 repeats the first row.
+	if (v.layers.nametableWidth == 2) {
+		layer->attributes.hmask = 31;
+		layer->attributes.vmask = 0;
+	}
+}
+
+static void layerMappingFetch(struct MdLayer* layer, i32 mappingIndex) {
+	if (!displayEnable()) {
+		slot();
+		return;
+	}
+	u32 interlace = v.io.interlaceMode == 3;
+	i32 x = mappingIndex * 16;
+	u32 y = vcounter();
+	if (interlace) {
+		y = y << 1 | v.state.field;
+	}
+	x -= layer->attributes.hscroll & ~15;
+	y += layer->attributes.vscroll;
+	i32 tileX = x >> 3 & layer->attributes.hmask;
+	u32 tileY = y >> (3 + interlace) & layer->attributes.vmask;
+	u32 address = (layer->attributes.address + ((tileY * (1u + layer->attributes.hmask) + (u32) tileX) & 0xfff)) & 0x7fff;
+	for (int n = 0; n < 2; ++n) {
+		u16 data = vramRead(address);
+		address = (address + 1) & 0x7fff;
+		u32 mapped = (BITS(data, 0, 10) << (4 + interlace)) & 0x7fff;
+		layer->mappings[n].hflip = BIT(data, 11);
+		layer->mappings[n].palette = BITS(data, 13, 14);
+		layer->mappings[n].priority = BIT(data, 15);
+		u32 pixelY = y & (7 + interlace * 8);
+		if (BIT(data, 12)) {
+			pixelY ^= 7 + interlace * 8;
+		}
+		layer->mappings[n].address = (u16) ((mapped + (pixelY << 1)) & 0x7fff);
+		u32 extra = (u32) layer->mappings[n].priority << 2 | layer->mappings[n].palette;
+		extra |= extra << 4;
+		extra |= extra << 8;
+		extra |= extra << 16;
+		shiftIn(&layer->extras, extra);
+	}
+}
+
+static void layerPatternFetch(struct MdLayer* layer, u32 patternIndex) {
+	if (!displayEnable()) {
+		slot();
+		return;
+	}
+	u32 address = layer->mappings[patternIndex & 1].address;
+	u16 hi = vramRead(layer->generatorAddress | address);
+	address = (address + 1) & 0x7fff;
+	u16 lo = vramRead(layer->generatorAddress | address);
+	u32 data = (u32) hi << 16 | lo;
+	if (layer->mappings[patternIndex & 1].hflip) {
+		data = hflip(data);
+	}
+	shiftIn(&layer->colors, data);
+	if (patternIndex & 1) {
+		u32 pixelCount = (patternIndex >> 1) << 4;
+		for (i32 index = 15; index >= 0; --index) {
+			u32 shift = ((u32) index + (layer->attributes.hscroll & 15)) * 4;
+			if (layer->windowed[0] && !layer->windowed[1] && (layer->hscroll & 15)) {
+				// The left edge of a window with a fine scroll repeats the next column (a bug of the hardware).
+				if (15 - index < (layer->hscroll & 15)) {
+					shift += 64;
+				}
+			}
+			shift &= 0xff;
+			u32 color = shiftOut(&layer->colors, shift);
+			u32 extra = shiftOut(&layer->extras, shift);
+			if (color) {
+				color |= (extra & 3) << 4;
+			}
+			layer->pixels[pixelCount++] = (struct MdPixel) {(u8) color, (u8) (extra >> 2 & 1), 0};
+		}
+	}
+}
+
+// Sprites.
+
+static inline u32 lineObjectLimit(void) {
+	return v.latch.displayWidth ? 20 : 16;
+}
+
+static inline u32 frameObjectLimit(void) {
+	return v.latch.displayWidth ? 80 : 64;
+}
+
+// The line a sprite is compared with: the counter as nine signed bits.
+static inline i32 spriteY(u32 interlace) {
+	i32 y = 129 + ((i32) (vcounter() << 23) >> 23);
+	if (interlace) {
+		y = y << 1 | v.state.field;
+	}
+	return y;
+}
+
+static void spriteBegin(void) {
+	for (int n = 0; n < 21; ++n) {
+		v.sprite.mappings[n].valid = 0;
+	}
+	v.sprite.mappingCount = 0;
+}
+
+static void spriteEnd(void) {
+	for (int n = 0; n < 512; ++n) {
+		v.sprite.pixels[n].color = 0;
+	}
+	v.sprite.visibleLink = 0;
+	v.sprite.visibleCount = 0;
+	v.sprite.visibleStop = 0;
+	v.sprite.patternIndex = 0;
+	v.sprite.patternSlice = 0;
+	v.sprite.patternCount = 0;
+	v.sprite.maskActive = 0;
+}
+
+static void spriteMappingFetch(void) {
+	if (!displayEnable()) {
+		slot();
+		return;
+	}
+	if (v.sprite.test.disablePhase2) {
+		return;
+	}
+	// The fetches wait while fewer sprites than the limit are on the line.
+	if (v.sprite.visibleCount++ < lineObjectLimit()) {
+		return;
+	}
+	u32 interlace = v.io.interlaceMode == 3;
+	i32 y = spriteY(interlace);
+	u32 id = v.sprite.visible[v.sprite.mappingCount];
+	i32 height = (1 + v.sprite.cache[id].height) << (3 + interlace);
+	u32 baseAddress = v.sprite.nametableAddress;
+	if (h40()) {
+		baseAddress &= ~0x1ffu;
+	}
+	u32 mapping = v.sprite.mappingCount++;
+	u32 address = baseAddress + id * 4 + 2;
+	u16 d2 = vramRead(address++);
+	u16 d3 = vramRead(address++);
+	v.sprite.mappings[mapping].valid = 1;
+	v.sprite.mappings[mapping].width = v.sprite.cache[id].width;
+	v.sprite.mappings[mapping].height = v.sprite.cache[id].height;
+	u32 mapped = (BITS(d2, 0, 10) << (4 + interlace)) & 0x7fff;
+	v.sprite.mappings[mapping].hflip = BIT(d2, 11);
+	v.sprite.mappings[mapping].palette = BITS(d2, 13, 14);
+	v.sprite.mappings[mapping].priority = BIT(d2, 15);
+	v.sprite.mappings[mapping].x = d3 & 0x1ff;
+	y = y - (v.sprite.cache[id].y & (interlace ? 1023 : 511));
+	if (BIT(d2, 12)) {
+		y = (height - 1) - y;
+	}
+	y &= 31;  // only five bits are looked at here
+	mapped = (mapped + ((u32) (y >> (3 + interlace)) << (4 + interlace))) & 0x7fff;
+	mapped = (mapped + (((u32) y & (7 + interlace * 8)) << 1)) & 0x7fff;
+	v.sprite.mappings[mapping].address = (u16) mapped;
+}
+
+static void spritePatternFetch(void) {
+	if (!displayEnable()) {
+		slot();
+		return;
+	}
+	if (v.sprite.test.disablePhase3) {
+		v.sprite.mappings[v.sprite.patternIndex].valid = 0;
+	}
+	u32 interlace = v.io.interlaceMode == 3;
+	if (v.sprite.mappings[v.sprite.patternIndex].valid) {
+		__typeof__(v.sprite.mappings[0])* object = &v.sprite.mappings[v.sprite.patternIndex];
+		u32 width = (1u + object->width) << 3;
+		u32 height = (1u + object->height) << (3 + interlace);
+		if (!v.sprite.maskActive) {
+			if (v.sprite.maskCheck && !object->x) {
+				v.sprite.maskActive = 1;
+			} else {
+				u32 x = v.sprite.patternSlice * 8u;
+				if (object->hflip) {
+					x = (width - 1) - x;
+				}
+				u32 tileX = x >> 3;
+				u32 tileNumber = tileX * (height >> (3 + interlace));
+				u32 tileAddress = (object->address + (tileNumber << (4 + interlace))) & 0x7fff;
+				u16 hi = vramRead(v.sprite.generatorAddress | tileAddress);
+				tileAddress = (tileAddress + 1) & 0x7fff;
+				u16 lo = vramRead(v.sprite.generatorAddress | tileAddress);
+				u32 data = (u32) hi << 16 | lo;
+				if (object->hflip) {
+					data = hflip(data);
+				}
+				for (u32 index = 0; index < 8; ++index) {
+					u32 at = (object->x + v.sprite.patternSlice * 8u + index - 128) & 0x1ff;
+					u32 color = data >> 28;
+					data <<= 4;
+					if (v.sprite.pixels[at].color & 0xf) {
+						if (color) {
+							v.sprite.collision = 1;
+						}
+					} else {
+						// A transparent pixel is written too (its palette shows in shadow/highlight).
+						color |= (u32) object->palette << 4;
+						v.sprite.pixels[at] = (struct MdPixel) {(u8) color, object->priority, 0};
+					}
+				}
+				if (object->x) {
+					v.sprite.maskCheck = 1;
+				}
+			}
+		}
+		if (++v.sprite.patternSlice >= 1 + object->width) {
+			v.sprite.patternSlice = 0;
+			v.sprite.patternIndex++;
+		}
+	} else {
+		v.sprite.maskCheck = 0;
+	}
+}
+
+static void spriteScan(void) {
+	if (!displayEnable()) {
+		return;
+	}
+	u32 interlace = v.io.interlaceMode == 3;
+	i32 y = spriteY(interlace);
+	if (v.sprite.test.disablePhase1) {
+		v.sprite.visibleStop = 1;
+	}
+	for (int index = 0; index < 2; ++index) {
+		if (v.sprite.visibleStop) {
+			break;
+		}
+		u32 id = v.sprite.visibleLink;
+		v.sprite.visibleLink = v.sprite.cache[id].link;
+		if (!v.sprite.visibleLink || v.sprite.visibleLink >= frameObjectLimit()) {
+			v.sprite.visibleStop = 1;
+		}
+		i32 objectY = v.sprite.cache[id].y & (interlace ? 1023 : 511);
+		i32 height = (1 + v.sprite.cache[id].height) << (3 + interlace);
+		if (y < objectY) {
+			continue;
+		}
+		if (y >= objectY + height) {
+			continue;
+		}
+		v.sprite.visible[v.sprite.visibleCount++] = (u8) id;
+		if (v.sprite.visibleCount >= lineObjectLimit()) {
+			v.sprite.visibleStop = 1;
+		}
+	}
+}
+
+// The picture.
+
+static inline void dacOutput(bool wide, u32 color) {
+	u32* out = &md.canvas[v.dac.active];
+	out[0] = color;
+	out[1] = color;
+	out[2] = color;
+	out[3] = color;
+	if (wide) {
+		v.dac.active += 4;
+		return;
+	}
+	out[4] = color;
+	v.dac.active += 5;
+}
+
+static inline bool pixelSolid(const struct MdPixel* p) {
+	return p->color & 0xf;
+}
+
+static inline bool pixelAbove(const struct MdPixel* p) {
+	return p->priority == 1 && pixelSolid(p);
+}
+
+static inline void dacPixel(bool wide, bool draw, u32 x) {
+	if (!draw) {
+		dacOutput(wide, 5 << 9 | cramColor(v.io.backgroundColor));
+		return;
+	}
+	struct MdPixel g = {v.io.backgroundColor, 0, 1};
+	struct MdPixel a = v.layerA.pixels[16 + x];
+	struct MdPixel b = v.layerB.pixels[16 + x];
+	struct MdPixel s = v.sprite.pixels[x];
+	if (v.dac.test.disableLayers == 1) {
+		if (v.dac.test.forceLayer == 1) {
+			g = s;
+		}
+		if (v.dac.test.forceLayer == 2) {
+			g = a;
+		}
+		if (v.dac.test.forceLayer == 3) {
+			g = b;
+		}
+		a = (struct MdPixel) {0};
+		b = (struct MdPixel) {0};
+		s = (struct MdPixel) {0};
+	}
+	const struct MdPixel* bg = pixelAbove(&a) || (pixelSolid(&a) && !pixelAbove(&b)) ? &a : pixelSolid(&b) ? &b : &g;
+	const struct MdPixel* fg = pixelAbove(&s) || (pixelSolid(&s) && !pixelAbove(&b) && !pixelAbove(&a)) ? &s : bg;
+	struct MdPixel pixel = *fg;
+	u32 mode = 1;  // 0 shadow, 1 normal, 2 highlight
+	if (v.io.shadowHighlightEnable) {
+		mode = a.priority || b.priority;
+		if (fg == &s) {
+			switch (s.color) {
+			case 0x0e:
+			case 0x1e:
+			case 0x2e:
+				mode = 1;
+				break;
+			case 0x3e:
+				mode += 1;
+				pixel = *bg;
+				break;
+			case 0x3f:
+				mode = 0;
+				pixel = *bg;
+				break;
+			default:
+				mode |= s.priority;
+				break;
+			}
+		}
+	}
+	if (v.dac.test.disableLayers == 0) {
+		if (v.dac.test.forceLayer == 1) {
+			if (pixel.backdrop) {
+				pixel = s;
+			}
+			pixel.color &= s.color;
+		}
+		if (v.dac.test.forceLayer == 2) {
+			if (pixel.backdrop) {
+				pixel = a;
+			}
+			pixel.color &= a.color;
+		}
+		if (v.dac.test.forceLayer == 3) {
+			if (pixel.backdrop) {
+				pixel = b;
+			}
+			pixel.color &= b.color;
+		}
+	}
+	dacOutput(wide, (u32) pixel.backdrop << 11 | mode << 9 | cramColor(pixel.color));
+}
+
+// Where a horizontal position is on the line being drawn, or -1.
+static inline i32 pixelIndex(u32 hpos) {
+	if (h40()) {
+		if (hpos < 0x00d || hpos > 0x167) {
+			return -1;
+		}
+		return (i32) (hpos - 0x00d) * 4;
+	}
+	if (hpos < 0x00b || hpos > 0x125) {
+		return -1;
+	}
+	return (i32) (hpos - 0x00b) * 5;
+}
+
+static void fillBorder(u32 size, u32 narrowPosition, u32 widePosition) {
+	if (v.dac.pixels < 0) {
+		return;
+	}
+	i32 index = pixelIndex(h40() ? widePosition : narrowPosition);
+	u32 px = 5 << 9 | cramColor(v.io.backgroundColor);
+	for (u32 n = 0; n < size * (h40() ? 4u : 5u); ++n) {
+		md.canvas[v.dac.pixels + index + (i32) n] = px;
+	}
+}
+
+// A write to the palette shows as a dot.
+static void dacDot(u32 hpos, u32 color) {
+	if (v.dac.pixels < 0) {
+		return;
+	}
+	i32 index = pixelIndex(hpos & 0x1ff);
+	if (index < 0) {
+		return;
+	}
+	u32 px = 5 << 9 | (color & 0x1ff);
+	u32* out = &md.canvas[v.dac.pixels + index];
+	out[0] = px;
+	out[1] = px;
+	out[2] = px;
+	out[3] = px;
+	if (h40()) {
+		return;
+	}
+	out[4] = px;
+}
+
+// The line of the canvas this line of the frame is drawn on (-1: none), with its side margins filled.
+static i32 linePixels(void) {
+	u32 y = vcounter();
+	if (!pal() && y >= 0x0e8 && y < 0x1f5) {
+		return -1;
+	}
+	if (pal() && v.latch.overscan && y >= 0x108 && y < 0x1e2) {
+		return -1;
+	}
+	if (pal() && !v.latch.overscan && y >= 0x100 && y < 0x1da) {
+		return -1;
+	}
+	// The counter's jump over the vertical sync.
+	if (!pal() && y >= 0x0e8) {
+		y = (y - (0x1f5 - 0x0e8)) & 0x1ff;
+	}
+	if (pal() && y >= 0x108) {
+		y = (y - (0x1e2 - 0x108)) & 0x1ff;
+	}
+	// The top border.
+	if (!pal()) {
+		y = (y + 11) & 0x1ff;
+	}
+	if (pal()) {
+		y = (y + 38 - 8 * v.latch.overscan) & 0x1ff;
+	}
+	y = y % visibleHeight();
+	u32 yScale = v.latch.interlace ? 2 : 1;
+	u32* output = md.canvas + y * yScale * MD_SCREEN_WIDTH;
+	if (v.latch.interlace) {
+		output += v.state.field * MD_SCREEN_WIDTH;
+	}
+	const u32 extra = 40;  // the border ares leaves for the LaserActive
+	if (h40()) {
+		// The 320-wide line is a little shorter, so its sides are blank.
+		for (u32 n = 0; n < 13 + extra; ++n) {
+			output[n] = 5 << 9;
+		}
+		for (u32 n = 0; n < 14 + extra; ++n) {
+			output[MD_SCREEN_WIDTH - 14 - extra + n] = 5 << 9;
+		}
+		return (i32) (output - md.canvas) + 13 + (i32) extra;
+	}
+	for (u32 n = 0; n < extra; ++n) {
+		output[n] = 5 << 9;
+	}
+	for (u32 n = 0; n < extra; ++n) {
+		output[MD_SCREEN_WIDTH - extra + n] = 5 << 9;
+	}
+	return (i32) (output - md.canvas) + (i32) extra;
+}
+
+static void updateScreenParams(void) {
+	if (!pal() && v28()) {
+		v.state.topline = 0x1e5, v.state.bottomline = 0x0ea;
+	}
+	if (!pal() && v30()) {
+		v.state.topline = 0x000, v.state.bottomline = 0x1ff;
+	}
+	if (pal() && v28()) {
+		v.state.topline = 0x1ca, v.state.bottomline = 0x102;
+	}
+	if (pal() && v30()) {
+		v.state.topline = 0x1d2, v.state.bottomline = 0x10a;
+	}
+}
+
+// The counters.
+
+static void vblankSet(bool line) {
+	v.irq.vblank.transitioned |= v.state.vblank ^ line;
+	if (v.state.vblank > line) {
+		v.state.topline = (u16) vcounter();
+	}
+	v.state.vblank = line;
+}
+
+static void vblankcheck(void) {
+	if (v28()) {
+		if (vcounter() == 0x0e0) {
+			vblankSet(1);
+		}
+		if (vcounter() == 0x1ff) {
+			vblankSet(0);
+		}
+	}
+	if (v30()) {
+		if (vcounter() == 0x0f0) {
+			vblankSet(1);
+		}
+		if (vcounter() == 0x1ff) {
+			vblankSet(0);
+		}
+	}
+}
+
+static void vtick(void) {
+	if (v.state.vblank) {
+		v.irq.hblank.counter = v.irq.hblank.frequency;
+	} else if (v.irq.hblank.counter-- == 0) {
+		v.irq.hblank.counter = v.irq.hblank.frequency;
+		v.irq.hblank.pending = 1;
+		v.irq.delay = h40() ? 3 : 2;  // 4-6 pixels (about six 68000 cycles)
+	}
+	if (vcounter() == v.state.bottomline) {
+		v.state.vcounter = v.state.topline;
+	} else {
+		v.state.vcounter = (v.state.vcounter + 1) & 0x1ff;
+	}
+	vblankcheck();
+}
+
+static void hblankSet(bool line) {
+	v.state.hblank = line;
+	mdCartHblank(line);
+}
+
+static void vedge(void) {
+	md.apu.intLine = 0;
+	if (!v.irq.vblank.transitioned) {
+		return;
+	}
+	v.irq.vblank.transitioned = 0;
+	if (v.state.vblank == 0) {
+		mdCartVblank(0);
+	} else {
+		mdCartVblank(1);
+		md.apu.intLine = 1;
+		v.irq.vblank.pending = 1;
+		v.irq.delay = h40() ? 3 : 2;
+	}
+}
+
+static inline void htick(bool wide) {
+	v.state.hcounter++;
+	if (wide) {
+		if (hcounter() == 0x00) {
+			vedge();
+		} else if (hcounter() == 0x05) {
+			hblankSet(0);
+		} else if (hcounter() == 0xa5) {
+			vtick();
+		} else if (hcounter() == 0xb3) {
+			hblankSet(1);
+		} else if (hcounter() == 0xb6) {
+			v.state.hcounter = 0xe4;
+		}
+	} else {
+		if (hcounter() == 0x00) {
+			vedge();
+		} else if (hcounter() == 0x05) {
+			hblankSet(0);
+		} else if (hcounter() == 0x85) {
+			vtick();
+		} else if (hcounter() == 0x93) {
+			hblankSet(1);
+		} else if (hcounter() == 0x94) {
+			v.state.hcounter = 0xe9;
+		}
+	}
+	irqPoll();
+}
+
+// A slot is two pixels: DMA, then its clocks (after which the 68000 may have to run), then the rest.
+
+static inline void tickBegin(bool wide) {
+	// DMA comes first: the FIFO and the prefetch have the RAM before it.
+	dmaRun();
+	// The external clock mixes two rates over the sync: 15 dots at MCLK/5 then 2 at MCLK/4.
+	static const u8 EDCLK[17] = {5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 4, 4};
+	u32 clocks;
+	if ((wide && v.latch.clockSelect && hcounter() >= 0xe6 && hcounter() <= 0xf6) ||
+	    (!wide && v.latch.clockSelect && hcounter() >= 0xec && hcounter() <= 0xfc)) {
+		clocks = 0;
+		for (int n = 0; n < 4; ++n) {
+			clocks += EDCLK[v.state.edclkPos];
+			v.state.edclkPos = (v.state.edclkPos + 1) % 17;
+		}
+	} else {
+		clocks = wide ? 16 : 20;
+	}
+	md.vdpThread.clock += md.vdpThread.scalar * clocks;
+}
+
+static inline void tickEnd(bool wide, bool refresh) {
+	htick(wide);
+
+	if (v.cram.bus.active) {
+		dacDot(hcounter() * 2 + 1, v.cram.bus.data);
+		// With the display off, back-to-back writes draw one long dot.
+		if (displayEnable() || slotEmpty(&v.fifo.slots[0]) || v.fifo.slots[0].target != 3) {
+			v.cram.bus.active = 0;
+		} else {
+			if (v.fifo.slots[0].latency > 1 || v.vram.refreshing) {
+				v.cram.bus.data = cramColor(v.io.backgroundColor);
+			}
+			dacDot(hcounter() * 2 + 2, v.cram.bus.data);
+		}
+	}
+
+	if (v.latch.displayEnable > v.io.displayEnable || fifoEmpty()) {
+		v.latch.displayEnable = v.io.displayEnable;
+	}
+
+	if (refresh) {
+		v.vram.refreshing = 1;
+		// A DMA load starting on a refresh slot is aligned to it.
+		if (v.dma.active && v.dma.preload > 0) {
+			v.dma.preload = h40() ? 6 : 4;
+		}
+	} else {
+		fifoTick();
+		// With the display blanked a DMA load can fetch in every slot but a refresh and the one after.
+		if (v.dma.active && !v.vram.refreshing) {
+			dmaFetch();
+		}
+		v.vram.refreshing = 0;
+		if (v.dma.active && v.dma.preload > 0) {
+			v.dma.preload--;
+		}
+	}
+
+	v.state.rambusy = 1;
+}
+
+static void frame(void) {
+	u32* swapped = md.canvas;
+	md.canvas = md.picture;
+	md.picture = swapped;
+	md.frame = true;
+	// As ares's scheduler does when it leaves for a frame: every clock back by the one furthest behind.
+	u64 reduce = md.cpuThread.clock - 1;
+	struct Thread* threads[5] = {&md.cpuThread, &md.apuThread, &md.opn2Thread, &md.vdpThread, &md.psgThread};
+	for (u32 n = 0; n < 5; ++n) {
+		if (threads[n]->clock - (n + 1) < reduce) {
+			reduce = threads[n]->clock - (n + 1);
+		}
+	}
+	for (u32 n = 0; n < 5; ++n) {
+		threads[n]->clock -= reduce;
+	}
+}
+
+// One slot: this line is one per source line, since where it stops is named by the line number.
+#define TICK(refresh) \
+	do { \
+		tickBegin(wide); \
+		v.pc = __LINE__; \
+		if (md.cpuThread.clock < md.vdpThread.clock) { \
+			return true; \
+		} \
+		/* fall through */ \
+	case __LINE__: \
+		tickEnd(wide, (refresh)); \
+	} while (0)
+
+// A line, or the rest of one. True if it stopped for the 68000 (false: the line ended).
+static bool line(void) {
+	bool wide = v.latch.displayWidth;
+	switch (v.pc) {
+	case 0:
+		v.latch.displayWidth = v.io.displayWidth;
+		v.latch.clockSelect = v.io.clockSelect;
+		v.state.edclkPos = 0;
+		wide = v.latch.displayWidth;
+
+		v.dac.pixels = linePixels();
+		v.dac.active = v.dac.pixels < 0 ? -1 : v.dac.pixels + 13 * (wide ? 4 : 5);
+		v.state.hcounter = 0;
+		spriteBegin();
+
+		// The columns: sixteen pixels each, of eight slots.
+		v.top = vcounter() == v.state.topline;
+		fillBorder(13, 0x00b, 0x00d);
+		for (v.block = 0; v.block < (wide ? 20 : 16); v.block++) {
+			vscrollFetchColumn(v.block);
+			layerAttributesFetch(&v.layerA);
+			layerAttributesFetch(&v.layerB);
+			windowAttributesFetch(v.block);
+			TICK(false);
+			layerMappingFetch(&v.layerA, v.block);
+			if ((v.block & 3) == 3) {
+				TICK(true);
+			} else {
+				TICK(false);
+				slot();
+			}
+			v.den = displayEnable();
+			TICK(false);
+			layerPatternFetch(&v.layerA, (u32) v.block * 2 + 2);
+			TICK(false);
+			layerPatternFetch(&v.layerA, (u32) v.block * 2 + 3);
+			TICK(false);
+			layerMappingFetch(&v.layerB, v.block);
+			TICK(false);
+			spriteMappingFetch();
+			TICK(false);
+			layerPatternFetch(&v.layerB, (u32) v.block * 2 + 2);
+			TICK(false);
+			layerPatternFetch(&v.layerB, (u32) v.block * 2 + 3);
+			if (v.dac.pixels >= 0) {
+				if (!v.den || v.top) {
+					for (u32 pixel = 0; pixel < 16; ++pixel) {
+						dacPixel(wide, false, (u32) v.block * 16 + pixel);
+					}
+				} else {
+					for (u32 pixel = 0; pixel < 16; ++pixel) {
+						dacPixel(wide, true, (u32) v.block * 16 + pixel);
+					}
+				}
+			}
+		}
+		fillBorder(14, 0x118, 0x15a);
+
+		TICK(false);
+		slot();
+		TICK(false);
+		slot();
+		vscrollFetch();
+		spriteEnd();
+		for (v.cycle = 0; v.cycle < 4; v.cycle++) {
+			TICK(false);
+			spritePatternFetch();
+		}
+		if (!wide) {
+			for (v.cycle = 0; v.cycle < 13; v.cycle++) {
+				TICK(false);
+				spritePatternFetch();
+				spriteScan();
+			}
+			// (Nemesis's notes have this free slot four slots earlier.)
+			TICK(false);
+			slot();
+			windowBegin();
+			for (v.cycle = 0; v.cycle < 9; v.cycle++) {
+				TICK(false);
+				spritePatternFetch();
+				spriteScan();
+			}
+			TICK(false);
+			slot();
+			layerBegin(&v.layerA);
+			layerBegin(&v.layerB);
+		} else {
+			for (v.cycle = 0; v.cycle < 19; v.cycle++) {
+				TICK(false);
+				spritePatternFetch();
+				spriteScan();
+			}
+			TICK(false);
+			slot();
+			for (v.cycle = 0; v.cycle < 11; v.cycle++) {
+				TICK(false);
+				spritePatternFetch();
+				spriteScan();
+			}
+			layerBegin(&v.layerA);
+			layerBegin(&v.layerB);
+			windowBegin();
+		}
+		TICK(false);
+		hscrollFetch();
+		for (v.cycle = 0; v.cycle < 4; v.cycle++) {
+			TICK(false);
+			spritePatternFetch();
+			spriteScan();
+		}
+		vscrollFetchColumn(-1);
+		layerAttributesFetch(&v.layerA);
+		layerAttributesFetch(&v.layerB);
+		windowAttributesFetch(-1);
+		TICK(false);
+		layerMappingFetch(&v.layerA, -1);
+		if (!displayEnable()) {
+			TICK(true);
+		} else {
+			TICK(false);
+			spritePatternFetch();
+			spriteScan();
+		}
+		TICK(false);
+		layerPatternFetch(&v.layerA, 0);
+		spriteScan();
+		TICK(false);
+		layerPatternFetch(&v.layerA, 1);
+		spriteScan();
+		TICK(false);
+		layerMappingFetch(&v.layerB, -1);
+		TICK(false);
+		spritePatternFetch();
+		spriteScan();
+		TICK(false);
+		layerPatternFetch(&v.layerB, 0);
+		spriteScan();
+		TICK(false);
+		layerPatternFetch(&v.layerB, 1);
+		spriteScan();
+
+		if (vcounter() == v.state.bottomline) {
+			v.latch.interlace = v.io.interlaceMode & 1;
+			v.latch.overscan = v.io.overscan;
+			frame();
+			v.state.field ^= 1;
+			updateScreenParams();
+		}
+	}
+	v.pc = 0;
+	return false;
+}
+
+void mdVdpRun(void) {
+	u8 active = md.active;
+	md.active = MD_ACTIVE_VDP;
+	while (!line()) {
+	}
+	md.active = active;
+}
+
+// The ports.
+
+void mdVdpReadDataBegin(void) {
+	v.command.latch = 0;
+	v.command.ready = 0;
+}
+
+bool mdVdpPrefetchFull(void) {
+	return slotFull(&v.prefetch.slot);
+}
+
+u16 mdVdpReadDataEnd(void) {
+	v.command.address = (v.command.address + v.command.increment) & 0x1ffff;
+	v.command.ready = 0;
+	prefetchRead(v.command.target);
+	return v.prefetch.slot.data;
+}
+
+void mdVdpWriteDataBegin(void) {
+	v.command.latch = 0;
+	v.command.ready = 1;
+}
+
+bool mdVdpFifoFull(void) {
+	return fifoFull();
+}
+
+void mdVdpWriteDataEnd(u16 data) {
+	fifoWrite(v.command.target, v.command.address, data);
+	v.command.address = (v.command.address + v.command.increment) & 0x1ffff;
+}
+
+static u16 readControlPort(void) {
+	v.command.latch = 0;
+	u16 result = 0;
+	result |= (u16) (pal() << 0);
+	result |= (u16) (v.command.pending << 1);
+	result |= (u16) (v.state.hblank << 2);
+	result |= (u16) ((v.state.vblank || !displayEnable()) << 3);
+	result |= (u16) (((v.io.interlaceMode & 1) && v.state.field) << 4);
+	result |= (u16) (v.sprite.collision << 5);
+	result |= (u16) (v.sprite.overflow << 6);
+	result |= (u16) (v.irq.vblank.pending << 7);
+	result |= (u16) (fifoFull() << 8);
+	result |= (u16) (fifoEmpty() << 9);
+	result |= md.cpu.m68k.r.irc & 0xfc00;  // open bus
+	v.sprite.collision = 0;
+	v.sprite.overflow = 0;
+	return result;
+}
+
+static u16 readCounters(void) {
+	if (v.io.counterLatch) {
+		return v.state.counterLatchValue;
+	}
+	u32 count = v.state.vcounter;
+	if (v.io.interlaceMode & 1) {
+		if (v.io.interlaceMode & 2) {
+			count = count << 1 & 0x1ff;
+		}
+		count = (count & ~1u) | (count >> 8 & 1);
+	}
+	return (u16) (count << 8 | hcounter());
+}
+
+static void writeControlPort(u16 data) {
+	// The second half of a command.
+	if (v.command.latch) {
+		v.command.latch = 0;
+		v.command.address = (v.command.address & 0x3fff) | BITS(data, 0, 2) << 14;
+		v.command.target = (u8) ((v.command.target & 3) | BITS(data, 4, 5) << 2);
+		v.command.ready = BIT(data, 6) | (v.command.target & 1);
+		v.command.pending |= BIT(data, 7) & v.dma.enable;
+		prefetchRead(v.command.target);
+		if (v.command.pending && v.dma.mode != 2) {
+			// (This preload is tuned on the direct colour DMA demos.)
+			if (v.dma.mode < 2) {
+				v.dma.preload = 7;
+			}
+			v.dma.read = 0;
+			v.dma.wait = 0;
+		}
+		dmaSynchronize();
+		return;
+	}
+
+	v.command.target = (u8) ((v.command.target & 12) | BITS(data, 14, 15));
+	v.command.ready = 1;
+
+	// The first half of a command.
+	if (BITS(data, 14, 15) != 2) {
+		v.command.address = (v.command.address & ~0x3fffu) | BITS(data, 0, 13);
+		v.command.latch = 1;
+		return;
+	}
+
+	// A register (d13 is ignored).
+	u32 reg = BITS(data, 8, 12);
+	if (!v.io.videoMode5 && reg > 0xa) {
+		return;
+	}
+	switch (reg) {
+	case 0x00:
+		v.io.displayOverlayEnable = BIT(data, 0);
+		if (!v.io.counterLatch && BIT(data, 1)) {
+			v.state.counterLatchValue = readCounters();
+		}
+		v.io.counterLatch = BIT(data, 1);
+		v.io.videoMode4 = BIT(data, 2);
+		v.irq.hblank.enable = BIT(data, 4);
+		v.irq.delay = h40() ? 3 : 2;
+		v.io.leftColumnBlank = BIT(data, 5);
+		return;
+	case 0x01:
+		v.io.videoMode5 = BIT(data, 2);
+		if (v.io.overscan ^ BIT(data, 3)) {
+			v.io.overscan = BIT(data, 3);
+			vblankcheck();
+		}
+		v.dma.enable = BIT(data, 4);
+		v.irq.vblank.enable = BIT(data, 5);
+		v.irq.delay = h40() ? 3 : 2;
+		v.io.displayEnable = BIT(data, 6);
+		v.vram.mode = BIT(data, 7);
+		return;
+	case 0x02:
+		v.layerA.nametableAddress = (u16) ((v.layerA.nametableAddress & 0x0fff) | BITS(data, 3, 6) << 12);
+		return;
+	case 0x03:
+		v.window.nametableAddress = (u16) ((v.window.nametableAddress & 0x03ff) | BITS(data, 1, 6) << 10);
+		return;
+	case 0x04:
+		v.layerB.nametableAddress = (u16) ((v.layerB.nametableAddress & 0x0fff) | BITS(data, 0, 3) << 12);
+		return;
+	case 0x05:
+		v.sprite.nametableAddress = (u16) ((v.sprite.nametableAddress & 0x00ff) | BITS(data, 0, 7) << 8);
+		return;
+	case 0x06:
+		v.sprite.generatorAddress = (u16) ((v.sprite.generatorAddress & 0x7fff) | BIT(data, 5) << 15);
+		return;
+	case 0x07:
+		v.io.backgroundColor = BITS(data, 0, 5);
+		return;
+	case 0x0a:
+		v.irq.hblank.frequency = BITS(data, 0, 7);
+		return;
+	case 0x0b:
+		v.layers.hscrollMode = BITS(data, 0, 1);
+		v.layers.vscrollMode = BIT(data, 2);
+		v.irq.external.enable = BIT(data, 3);
+		return;
+	case 0x0c:
+		v.io.displayWidth = BIT(data, 0);
+		v.io.interlaceMode = BITS(data, 1, 2);
+		v.io.shadowHighlightEnable = BIT(data, 3);
+		v.io.externalColorEnable = BIT(data, 4);
+		v.io.hsync = BIT(data, 5);
+		v.io.vsync = BIT(data, 6);
+		v.io.clockSelect = BIT(data, 7);
+		return;
+	case 0x0d:
+		v.layers.hscrollAddress = (u16) (BITS(data, 0, 6) << 9 & 0x7fff);
+		return;
+	case 0x0e:
+		// Bit 0 moves plane A into the extended VRAM; bit 4 plane B, if bit 0 is set too.
+		v.layerA.generatorAddress = (u16) ((v.layerA.generatorAddress & 0x7fff) | BIT(data, 0) << 15);
+		v.layerB.generatorAddress = (u16) ((v.layerB.generatorAddress & 0x7fff) | (BIT(data, 4) && BIT(data, 0)) << 15);
+		return;
+	case 0x0f:
+		v.command.increment = BITS(data, 0, 7);
+		return;
+	case 0x10:
+		v.layers.nametableWidth = BITS(data, 0, 1);
+		v.layers.nametableHeight = BITS(data, 4, 5);
+		return;
+	case 0x11:
+		v.window.io.hoffset = (u16) (BITS(data, 0, 4) << 4);
+		v.window.io.hdirection = BIT(data, 7);
+		return;
+	case 0x12:
+		v.window.io.voffset = (u16) (BITS(data, 0, 4) << 3);
+		v.window.io.vdirection = BIT(data, 7);
+		return;
+	case 0x13:
+		v.dma.length = (u16) ((v.dma.length & 0xff00) | BITS(data, 0, 7));
+		return;
+	case 0x14:
+		v.dma.length = (u16) ((v.dma.length & 0x00ff) | BITS(data, 0, 7) << 8);
+		return;
+	case 0x15:
+		v.dma.source = (v.dma.source & ~0xffu) | BITS(data, 0, 7);
+		return;
+	case 0x16:
+		v.dma.source = (v.dma.source & ~0xff00u) | BITS(data, 0, 7) << 8;
+		return;
+	case 0x17:
+		v.dma.source = (v.dma.source & 0xffff) | BITS(data, 0, 5) << 16;
+		v.dma.mode = BITS(data, 6, 7);
+		return;
+	}
+}
+
+// The address is already down to $c00000-c0001f.
+u16 mdVdpRead(unsigned upper, unsigned lower, u32 address, u16 data) {
+	(void) upper, (void) lower;
+	switch (address & 0x1c) {
+	case 0x00:
+		mdVdpReadDataBegin();
+		while (!mdVdpPrefetchFull()) {
+			mdCpuWait(1);
+		}
+		return mdVdpReadDataEnd();
+	case 0x04:
+		return readControlPort();
+	case 0x08:
+	case 0x0c:
+		return readCounters();
+	}
+	// Reading the PSG should lock the machine up; the test ports read nothing.
+	return data;
+}
+
+void mdVdpWrite(unsigned upper, unsigned lower, u32 address, u16 data) {
+	(void) upper;
+	switch (address & 0x1c) {
+	case 0x00:
+		mdVdpWriteDataBegin();
+		if (mdVdpFifoFull()) {
+			md.bus.acquired |= MD_BUS_VDPFIFO;
+			while (mdVdpFifoFull()) {
+				mdCpuWait(1);
+			}
+			md.bus.acquired &= ~(u32) MD_BUS_VDPFIFO;
+		}
+		mdVdpWriteDataEnd(data);
+		return;
+	case 0x04:
+		writeControlPort(data);
+		return;
+	case 0x10:
+	case 0x14:
+		// A byte written to an even address doesn't reach the PSG.
+		if (lower) {
+			sn76489Write(&v.psg.chip, (u8) data);
+		}
+		return;
+	case 0x18:
+		v.test.address = BITS(data, 0, 3);
+		return;
+	case 0x1c:
+		if (v.test.address == 0) {
+			v.dac.test.disableLayers = BIT(data, 6);
+			v.dac.test.forceLayer = BITS(data, 7, 8);
+			v.psg.test.volumeOverride = BIT(data, 9);
+			v.psg.test.volumeChannel = BITS(data, 10, 11);
+			v.sprite.test.disablePhase1 = BIT(data, 12);
+			v.sprite.test.disablePhase2 = BIT(data, 13);
+			v.sprite.test.disablePhase3 = BIT(data, 14);
+		}
+		return;
+	}
+}
+
+// The PSG.
+
+void mdPsgRun(void) {
+	do {
+		u8 channels[4];
+		sn76489Clock(&v.psg.chip, channels);
+		if (v.psg.test.volumeOverride) {
+			channels[0] = channels[1] = channels[2] = channels[3] = channels[v.psg.test.volumeChannel];
+		}
+		double output = 0.0;
+		output += v.psg.volume[channels[0]];
+		output += v.psg.volume[channels[1]];
+		output += v.psg.volume[channels[2]];
+		output += v.psg.volume[channels[3]];
+		if (md.psgSample) {
+			md.psgSample(output / 4.0 * 0.625);
+		}
+		md.psgThread.clock += md.psgThread.scalar * 16;
+	} while (!(md.cpuThread.clock < md.psgThread.clock));
+}
+
+void mdVdpPower(bool reset) {
+	threadFrequency(&md.vdpThread, md.frequency);
+	v.pc = 0;
+
+	if (!reset) {
+		memset(v.vram.memory, 0, sizeof(v.vram.memory));
+		memset(v.vsram.memory, 0, sizeof(v.vsram.memory));
+		memset(v.cram.memory, 0, sizeof(v.cram.memory));
+	}
+	v.vram.mode = 0;
+	v.vram.refreshing = 0;
+	v.cram.bus.active = 0;
+	v.cram.bus.data = 0;
+	memset(&v.command, 0, sizeof(v.command));
+	memset(&v.io, 0, sizeof(v.io));
+	memset(&v.test, 0, sizeof(v.test));
+	memset(&v.latch, 0, sizeof(v.latch));
+	memset(&v.state, 0, sizeof(v.state));
+
+	sn76489Power(&v.psg.chip);
+	threadFrequency(&md.psgThread, md.frequency / 15.0);
+	memset(&v.psg.test, 0, sizeof(v.psg.test));
+	for (int level = 0; level < 15; ++level) {
+		v.psg.volume[level] = pow(2, level * -2.0 / 6.0);
+	}
+	v.psg.volume[15] = 0;
+
+	memset(&v.irq, 0, sizeof(v.irq));
+	memset(&v.prefetch, 0, sizeof(v.prefetch));
+	v.prefetch.slot.upper = 1;
+	v.prefetch.slot.lower = 1;
+	memset(&v.fifo, 0, sizeof(v.fifo));
+
+	// (ares leaves the preload as it was.)
+	v.dma.active = 0;
+	v.dma.mode = 0;
+	v.dma.source = 0;
+	v.dma.length = 0;
+	v.dma.data = 0;
+	v.dma.wait = 1;
+	v.dma.read = 0;
+	v.dma.enable = 0;
+
+	memset(&v.layers, 0, sizeof(v.layers));
+	memset(&v.window, 0, sizeof(v.window));
+	memset(&v.layerA, 0, sizeof(v.layerA));
+	memset(&v.layerB, 0, sizeof(v.layerB));
+	memset(&v.sprite, 0, sizeof(v.sprite));
+	memset(&v.dac.test, 0, sizeof(v.dac.test));
+	v.dac.pixels = -1;
+	v.dac.active = -1;
+}

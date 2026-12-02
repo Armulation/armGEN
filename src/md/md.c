@@ -1,0 +1,667 @@
+/* Copyright (c) 2004-2025 ares team, Near et al
+ * Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ * Ported from ares (ISC); see LICENSES/ISC-ares.txt. */
+#include "md.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+// Sega Mega Drive: the system, its bus, the 68000, the cartridge and the pads (ares/md).
+
+struct Md md;
+
+// The YM2612: its clocks first, then the sample once the 68000 has caught up with them.
+static void opn2Run(void) {
+	while (true) {
+		if (!md.opn2.stepped) {
+			md.opn2Thread.clock += md.opn2Thread.scalar * 144;
+			md.opn2.stepped = true;
+			if (md.cpuThread.clock < md.opn2Thread.clock) {
+				return;
+			}
+		}
+		md.opn2.stepped = false;
+		i16 out[2];
+		ym2612Clock(&md.opn2.chip, out);
+		if (md.opn2Sample) {
+			md.opn2Sample(out[0] / 32768.0, out[1] / 32768.0);
+		}
+	}
+}
+
+static inline void cpuStep(u32 clocks) {
+	clocks += (u32) (md.cpu.state.stolenMcycles / 7);
+	md.cpu.state.stolenMcycles -= md.cpu.state.stolenMcycles / 7 * 7;
+	md.cpu.refresh.ram += (int) clocks;
+	md.cpu.refresh.external += (int) clocks;
+	md.cpuThread.clock += md.cpuThread.scalar * clocks;
+	md.cpu.cyclesUntilFullSync -= (int) clocks;
+}
+
+// The 68000's clock moved on, and the parts behind it catch up, in ares's order.
+void mdCpuWait(u32 clocks) {
+	cpuStep(clocks);
+	if (md.apuThread.clock < md.cpuThread.clock) {
+		mdApuRun();
+	}
+	if (md.opn2Thread.clock < md.cpuThread.clock) {
+		opn2Run();
+	}
+	if (md.vdpThread.clock < md.cpuThread.clock) {
+		mdVdpRun();
+	}
+	if (md.cpu.cyclesUntilFullSync <= 0) {
+		md.cpu.cyclesUntilFullSync = md.cpu.minCyclesBetweenSyncs;
+		if (md.psgThread.clock < md.cpuThread.clock) {
+			mdPsgRun();
+		}
+	}
+}
+
+// The cartridge (ares's Standard board; no EEPROM yet).
+
+static u16 cartRead(unsigned upper, unsigned lower, u32 address, u16 data) {
+	(void) upper, (void) lower;
+	const struct MdCart* c = &md.cart;
+	if (address >= 0x400000) {
+		if (address >= c->romSize * 2) {
+			return data;
+		}
+		return c->rom[address >> 1 & c->romMask];
+	}
+	u32 bank = c->romBank[address >> 19];
+	if (address >= c->sramAddr && address < c->sramAddr + c->sramSize) {
+		if (c->ramMode && (c->ramEnable || bank > 0x3f)) {
+			u32 at = address >> 1 & c->ramMask;
+			if (c->ramMode == 1) {
+				return (u16) (c->ram[at * 2] << 8 | c->ram[at * 2 + 1]);
+			}
+			return (u16) (c->ram[at] * 0x0101);
+		}
+	}
+	if (bank > 0x3f) {
+		return data;
+	}
+	u32 offset = bank << 19 | (address & 0x7ffff);
+	if (offset >= c->romSize * 2) {
+		return data;
+	}
+	return c->rom[offset >> 1 & c->romMask];
+}
+
+static void cartWrite(unsigned upper, unsigned lower, u32 address, u16 data) {
+	struct MdCart* c = &md.cart;
+	if (address >= c->sramAddr && address < c->sramAddr + c->sramSize) {
+		if (c->ramMode && c->ramWritable) {
+			u32 at = address >> 1 & c->ramMask;
+			if (c->ramMode == 1) {
+				if (upper) {
+					c->ram[at * 2] = (u8) (data >> 8);
+				}
+				if (lower) {
+					c->ram[at * 2 + 1] = (u8) data;
+				}
+			} else if (c->ramMode == 2) {
+				if (upper) {
+					c->ram[at] = (u8) data;
+				}
+			} else if (lower) {
+				c->ram[at] = (u8) data;
+			}
+		}
+	}
+}
+
+static void cartWriteIO(unsigned upper, unsigned lower, u32 address, u16 data) {
+	(void) upper;
+	struct MdCart* c = &md.cart;
+	if (!lower) {
+		return;
+	}
+	if (address == 0xa130f0) {
+		c->ramEnable = BIT(data, 0);
+		c->ramWritable = !BIT(data, 1);
+	}
+	if (address >= 0xa130f2 && address <= 0xa130fe && !(address & 1)) {
+		c->romBank[(address - 0xa130f0) >> 1] = data & 0x3f;
+	}
+}
+
+static void cartPower(void) {
+	struct MdCart* c = &md.cart;
+	for (u32 index = 0; index < 8; ++index) {
+		c->romBank[index] = c->romSize * 2 > index << 19 ? (u8) index : 0x7f;
+	}
+	c->ramWritable = 1;
+	c->eepromEnable = 0;
+}
+
+void mdCartHblank(bool line) {
+	(void) line;
+}
+
+void mdCartVblank(bool line) {
+	(void) line;
+}
+
+// The pads.
+
+static void padPoll(struct MdPort* port, u32 held) {
+	bool up = held & MD_UP, down = held & MD_DOWN, left = held & MD_LEFT, right = held & MD_RIGHT;
+	if (!(up & down)) {
+		port->yHold = 0, port->upLatch = up, port->downLatch = down;
+	} else if (!port->yHold) {
+		u8 swapped = port->upLatch;
+		port->yHold = 1, port->upLatch = port->downLatch, port->downLatch = swapped;
+	}
+	if (!(left & right)) {
+		port->xHold = 0, port->leftLatch = left, port->rightLatch = right;
+	} else if (!port->xHold) {
+		u8 swapped = port->leftLatch;
+		port->xHold = 1, port->leftLatch = port->rightLatch, port->rightLatch = swapped;
+	}
+}
+
+static u8 padRead(const struct MdPort* port, u32 held) {
+	u8 data = 0;
+	if (port->select == 0) {
+		data |= (u8) (port->upLatch << 0 | port->downLatch << 1 | 3 << 2);
+		data |= (u8) (!!(held & MD_A) << 4 | !!(held & MD_START) << 5);
+	} else {
+		data |= (u8) (port->upLatch << 0 | port->downLatch << 1 | port->leftLatch << 2 | port->rightLatch << 3);
+		data |= (u8) (!!(held & MD_B) << 4 | !!(held & MD_C) << 5);
+	}
+	return ~data & 0x3f;
+}
+
+static void portUpdate(unsigned n) {
+	struct MdPort* port = &md.ports[n];
+	u8 inputData = 0x7f, inputMask = 0x7f;
+	if (port->device) {
+		inputData = padRead(port, md.pads[n]);
+		inputMask = 0x3f;
+	}
+	u8 outputMask = 0x80 | port->control;
+	u8 prevLines = port->dataLines;
+	port->dataLines = (u8) ((inputData & inputMask) | (port->dataLines & ~inputMask));
+	port->dataLines = (u8) ((port->dataLatch & outputMask) | (port->dataLines & ~outputMask));
+	if (port->device && prevLines != port->dataLines) {
+		port->select = BIT(port->dataLines, 6);
+	}
+}
+
+static u8 portReadData(unsigned n) {
+	if (md.ports[n].device) {
+		padPoll(&md.ports[n], md.pads[n]);
+	}
+	portUpdate(n);
+	return md.ports[n].dataLines;
+}
+
+// The 68000's own ports, at $a10000-bfffff.
+
+static u16 cpuReadIO(unsigned upper, unsigned lower, u32 address, u16 data) {
+	(void) upper;
+	if (address >= 0xa10000 && address <= 0xa100ff) {
+		if (!lower) {
+			return (u16) ((data & 0xff) << 8);
+		}
+		address &= ~0xe0u;  // $a10020-a100ff mirror $a10000-a1001f
+		u8 low = (u8) data;
+		u32 reg = address - 0xa10000;
+		if (reg == 0x00) {
+			low = (u8) ((low & ~0xe1) | md.cpu.io.version);  // 0: Model 1
+			low |= 1 << 5;                                   // no expansion unit
+			low |= (md.region == MD_PAL) << 6;
+			low |= (md.region != MD_NTSC_J) << 7;            // 0: domestic (Japan)
+		} else if (!(reg & 1) && reg <= 0x1e) {
+			struct MdPort* port = &md.ports[(reg - 2) / 2 % 3];
+			switch (reg) {
+			case 0x02: case 0x04: case 0x06:
+				low = portReadData((reg - 2) / 2);
+				break;
+			case 0x08: case 0x0a: case 0x0c:
+				low = port->control;
+				break;
+			default:
+				// Serial: transmit data, receive data and control for each port in turn.
+				port = &md.ports[(reg - 0x0e) / 6];
+				low = (reg - 0x0e) % 6 == 0 ? port->serialTxBuffer : (reg - 0x0e) % 6 == 2 ? port->serialRxBuffer : port->serialControl;
+				break;
+			}
+		}
+		return (u16) (low << 8 | low);
+	}
+	if (address >= 0xa11100 && address <= 0xa111ff) {
+		return (u16) ((data & ~0x100) | !mdApuBusGrantedCPU() << 8);
+	}
+	return data;
+}
+
+static void cpuWriteIO(unsigned upper, unsigned lower, u32 address, u16 data) {
+	if (address >= 0xa10000 && address <= 0xa100ff) {
+		if (!lower) {
+			return;  // a byte written to an even address is ignored
+		}
+		address &= ~0xe0u;
+		u32 reg = address - 0xa10000;
+		if (reg & 1 || reg < 0x02 || reg > 0x1e) {
+			return;
+		}
+		if (reg <= 0x06) {
+			md.ports[(reg - 2) / 2].dataLatch = (u8) data;
+			portUpdate((reg - 2) / 2);
+		} else if (reg <= 0x0c) {
+			md.ports[(reg - 8) / 2].control = (u8) data;
+			portUpdate((reg - 8) / 2);
+		} else {
+			struct MdPort* port = &md.ports[(reg - 0x0e) / 6];
+			if ((reg - 0x0e) % 6 == 0) {
+				port->serialTxBuffer = (u8) data;
+			} else if ((reg - 0x0e) % 6 == 4) {
+				port->serialControl = (u8) ((port->serialControl & 7) | (data & 0xf8));
+			}
+		}
+		return;
+	}
+	if (address >= 0xa11100 && address <= 0xa111ff) {
+		if (!upper) {
+			return;
+		}
+		md.apu.busreqLine = BIT(data, 8);
+		return;
+	}
+	if (address >= 0xa11200 && address <= 0xa112ff) {
+		if (!upper) {
+			return;
+		}
+		mdApuSetRES(BIT(data, 8));
+		return;
+	}
+	// ($a14000-a14101 is the TMSS, which isn't fitted.)
+}
+
+// The bus.
+
+int mdBusRefreshBegin(u32 address) {
+	// (While the VDP has the bus for DMA the refresh goes with it.)
+	if (md.active == MD_ACTIVE_VDP || md.bus.acquired & MD_BUS_VDPDMA) {
+		return 0;
+	}
+	if (address <= 0x7fffff) {
+		while (md.cpu.refresh.external >= 128) {
+			md.cpu.refresh.external -= 128;
+		}
+		if (md.cpu.refresh.external < 121) {
+			return 0;
+		}
+		int left = 128 - md.cpu.refresh.external;
+		return left < 2 ? left : 2;
+	}
+	if (address >= 0xe00000) {
+		while (md.cpu.refresh.ram >= 132) {
+			md.cpu.refresh.ram -= 132;
+		}
+		if (md.cpu.refresh.ram < 113) {
+			return 0;
+		}
+		int left = 132 - md.cpu.refresh.ram;
+		return left < 3 ? left : 3;
+	}
+	return 0;
+}
+
+void mdBusRefreshEnd(u32 address) {
+	if (address <= 0x7fffff) {
+		md.cpu.refresh.external -= 128;
+	} else {
+		md.cpu.refresh.ram = 0;
+	}
+}
+
+u16 mdBusAccessRead(unsigned upper, unsigned lower, u32 address, u16 data) {
+	if (address <= 0x9fffff) {
+		return cartRead(upper, lower, address, data);
+	}
+	if (address <= 0xa0ffff) {
+		if (!mdApuBusGrantedCPU()) {
+			return data;
+		}
+		if (md.active == MD_ACTIVE_CPU) {
+			mdCpuWait(1);  // a wait cycle for the 68000 to reach the Z80's bus
+		}
+		// $a08000-a0ffff mirrors $a00000-a07fff; a word read gives the even byte in both halves.
+		u8 byte = mdApuRead((u16) ((address & 0x7fff) | !upper));
+		return (u16) (byte << 8 | byte);
+	}
+	if (address <= 0xbfffff) {
+		return cpuReadIO(upper, lower, address, data);
+	}
+	if (address <= 0xdfffff) {
+		// (These should lock the machine up, or read the VDP's open bus.)
+		if (address & 0xe0 || address & 0x070000) {
+			return md.cpu.m68k.r.ird;
+		}
+		address &= ~0x1fff00u;
+		if ((address >> 2 & 3) == 3) {
+			return md.cpu.m68k.r.ird;
+		}
+		return mdVdpRead(upper, lower, address, data);
+	}
+	return md.cpu.ram[address >> 1 & 0x7fff];
+}
+
+void mdBusAccessWrite(unsigned upper, unsigned lower, u32 address, u16 data) {
+	if (address <= 0x9fffff) {
+		cartWrite(upper, lower, address, data);
+		return;
+	}
+	if (address <= 0xa0ffff) {
+		if (!mdApuBusGrantedCPU()) {
+			return;
+		}
+		if (md.active == MD_ACTIVE_CPU) {
+			mdCpuWait(1);
+		}
+		// A word write stores its upper byte.
+		mdApuWrite((u16) ((address & 0x7fff) | !upper), (u8) (upper ? data >> 8 : data));
+		return;
+	}
+	if (address <= 0xbfffff) {
+		cartWriteIO(upper, lower, address, data);
+		cpuWriteIO(upper, lower, address, data);
+		return;
+	}
+	if (address <= 0xdfffff) {
+		if (address & 0xe0 || address & 0x070000) {
+			return;
+		}
+		address &= ~0x1fff00u;
+		mdVdpWrite(upper, lower, address, data);
+		return;
+	}
+	u16* word = &md.cpu.ram[address >> 1 & 0x7fff];
+	if (upper) {
+		*word = (u16) ((*word & 0x00ff) | (data & 0xff00));
+	}
+	if (lower) {
+		*word = (u16) ((*word & 0xff00) | (data & 0x00ff));
+	}
+}
+
+u16 mdBusRead(unsigned upper, unsigned lower, u32 address, u16 data) {
+	int clocks = mdBusRefreshBegin(address);
+	if (clocks) {
+		mdCpuWait((u32) clocks);
+		mdBusRefreshEnd(address);
+	}
+	return mdBusAccessRead(upper, lower, address, data);
+}
+
+void mdBusWrite(unsigned upper, unsigned lower, u32 address, u16 data) {
+	int clocks = mdBusRefreshBegin(address);
+	if (clocks) {
+		mdCpuWait((u32) clocks);
+		mdBusRefreshEnd(address);
+	}
+	mdBusAccessWrite(upper, lower, address, data);
+}
+
+// The 68000.
+
+static inline u16 cpuRead(unsigned upper, unsigned lower, u32 address) {
+	while (md.bus.acquired) {
+		mdCpuWait(1);
+	}
+	// An open bus leaves the word last prefetched.
+	return mdBusRead(upper, lower, address & 0xffffff, md.cpu.m68k.r.irc);
+}
+
+static inline void cpuWrite(unsigned upper, unsigned lower, u32 address, u16 data) {
+	while (md.bus.acquired) {
+		mdCpuWait(1);
+	}
+	mdBusWrite(upper, lower, address & 0xffffff, data);
+}
+
+#define m68k md.cpu.m68k
+#define M68K_IDLE(clocks) cpuStep(clocks)
+#define M68K_WAIT(clocks) mdCpuWait(clocks)
+#define M68K_READ(upper, lower, address, data) cpuRead((upper), (lower), (address))
+#define M68K_WRITE(upper, lower, address, data) cpuWrite((upper), (lower), (address), (data))
+// The bus lock doesn't work on a Mega Drive, so TAS doesn't write.
+#define M68K_LOCKABLE false
+#include "../m68k.inc"
+
+static void cpuMain(void) {
+	if (md.cpu.state.interruptPending) {
+		if (mdCpuLower(MD_IRQ_RESET)) {
+			u32 high = cpuRead(1, 1, 0);
+			m68k.r.a[7] = high << 16 | cpuRead(1, 1, 2);
+			high = cpuRead(1, 1, 4);
+			m68k.r.pc = high << 16 | cpuRead(1, 1, 6);
+			m_prefetch();
+			m_prefetch();
+		}
+		if (6 > m68k.r.i && mdCpuLower(MD_IRQ_VBLANK)) {
+			mdVdpIrqAcknowledge(6);
+			m68kInterrupt(Vector_Level6, 6);
+			return;
+		}
+		if (4 > m68k.r.i && mdCpuLower(MD_IRQ_HBLANK)) {
+			mdVdpIrqAcknowledge(4);
+			m68kInterrupt(Vector_Level4, 4);
+			return;
+		}
+		if (2 > m68k.r.i && mdCpuLower(MD_IRQ_EXTERNAL)) {
+			mdVdpIrqAcknowledge(2);
+			m68kInterrupt(Vector_Level2, 2);
+			return;
+		}
+	}
+	m68kInstruction();
+}
+
+// To the end of the instruction the frame ended in.
+void mdRunFrame(void) {
+	md.frame = false;
+	while (!md.frame) {
+		cpuMain();
+	}
+}
+
+void mdPower(bool reset) {
+	cartPower();
+	md.bus.acquired = 0;
+
+	m68kPower();
+	threadFrequency(&md.cpuThread, md.frequency / 7.0);
+	if (!reset) {
+		memset(md.cpu.ram, 0xff, sizeof(md.cpu.ram));
+	}
+	md.cpu.io.version = 0;
+	md.cpu.io.romEnable = 1;
+	md.cpu.io.vdpEnable[0] = 1;
+	md.cpu.io.vdpEnable[1] = 1;
+	memset(&md.cpu.refresh, 0, sizeof(md.cpu.refresh));
+	memset(&md.cpu.state, 0, sizeof(md.cpu.state));
+	mdCpuRaise(MD_IRQ_RESET);
+
+	mdApuPower(reset);
+	if (!reset) {
+		mdVdpPower(reset);
+		memset(md.canvas, 0, sizeof(u32) * MD_SCREEN_WIDTH * md.rows);
+		memset(md.picture, 0, sizeof(u32) * MD_SCREEN_WIDTH * md.rows);
+	}
+
+	if (!reset) {
+		for (int n = 0; n < 3; ++n) {
+			md.ports[n].control = 0x00;
+			md.ports[n].dataLatch = 0x7f;
+			md.ports[n].dataLines = 0x7f;
+			md.ports[n].serialControl = 0x00;
+			md.ports[n].serialTxBuffer = 0xff;
+			md.ports[n].serialRxBuffer = 0x00;
+		}
+	}
+
+	// Each part's clock starts at its place in ares's scheduler (the cartridge's is first).
+	md.cpuThread.clock = 1;
+	md.apuThread.clock = 2;
+	md.opn2Thread.clock = 3;
+	md.vdpThread.clock = 4;
+	md.psgThread.clock = 5;
+	md.active = MD_ACTIVE_CPU;
+}
+
+// What ares's mia makes of a game's header (its lists of games by hash aren't here yet).
+
+static bool has(const char* text, char c) {
+	return strchr(text, c) != NULL;
+}
+
+static int identifyRegion(const u8* rom, size_t size, const char* name) {
+	u32 offset = 0;
+	if (!memcmp(&rom[0x180], "GM MK-1563 -00", 14) && size == 4 << 20) {
+		offset = 0x200000;  // Sonic & Knuckles with Sonic 3: Sonic 3's header
+	}
+	char region[17] = {0};
+	for (int n = 0; n < 16 && rom[0x1f0 + offset + n]; ++n) {
+		region[n] = (char) rom[0x1f0 + offset + n];
+	}
+	for (int n = (int) strlen(region) - 1; n >= 0 && region[n] == ' '; --n) {
+		region[n] = 0;
+	}
+	bool j = false, u = false, e = false;
+	if (!strcmp(region, "JAPAN")) {
+		j = true;
+	}
+	if (!strcmp(region, "EUROPE")) {
+		e = true;
+	}
+	if (!j && !u && !e) {
+		j = has(region, 'J') || has(region, 'K');
+		u = has(region, 'U');
+		e = has(region, 'E');
+	}
+	if (!j && !u && !e && strlen(region) == 1) {
+		int bits = region[0] >= '0' && region[0] <= '9' ? region[0] - '0' : region[0] >= 'A' && region[0] <= 'F' ? region[0] - 'A' + 10 : 0;
+		j = bits & 1;
+		u = bits & 4;
+		e = bits & 8;
+	}
+	if (!j && !u && !e) {
+		j = u = e = true;
+	}
+	// Many PAL games have wrong headers, so the name decides.
+	if (name) {
+		for (const char* at = name; *at; ++at) {
+			if (!strncasecmp(at, "(Europe)", 8) || !strncasecmp(at, "(PAL)", 5)) {
+				return MD_PAL;
+			}
+		}
+	}
+	// As ares's frontend picks by default.
+	return u ? MD_NTSC_U : j ? MD_NTSC_J : MD_PAL;
+}
+
+static void identifyStorage(const u8* rom, size_t size) {
+	struct MdCart* c = &md.cart;
+	u32 offset = 0;
+	if (!memcmp(&rom[0x180], "GM MK-1563 -00", 14) && size == 4 << 20) {
+		offset = 0x200000;
+	}
+	if (rom[0x1b0 + offset] == 'R' && rom[0x1b1 + offset] == 'A') {
+		const u8* at = &rom[0x1b4 + offset];
+		u32 from = (u32) at[0] << 24 | at[1] << 16 | at[2] << 8 | at[3];
+		u32 to = (u32) at[4] << 24 | at[5] << 16 | at[6] << 8 | at[7];
+		u32 bytes = 0;
+		if (!(from & 1) && !(to & 1)) {
+			c->ramMode = 2;
+			bytes = (to - from + 2) >> 1;
+		}
+		if ((from & 1) && (to & 1)) {
+			c->ramMode = 3;
+			bytes = (to - from + 2) >> 1;
+		}
+		if (!(from & 1) && (to & 1)) {
+			c->ramMode = 1;
+			bytes = to - from + 1;
+		}
+		if (!bytes) {
+			c->ramMode = 0;
+		}
+		if (c->ramMode) {
+			c->sramAddr = from & ~1u;
+			c->sramSize = bytes << 1;
+			c->ramSize = c->ramMode == 1 ? bytes >> 1 : bytes;
+		}
+	}
+}
+
+static u32 roundUp(u32 size) {
+	u32 rounded = 1;
+	while (rounded < size) {
+		rounded <<= 1;
+	}
+	return rounded;
+}
+
+bool mdLoad(const u8* rom, size_t size, const char* name, int region) {
+	void (*psgSample)(double) = md.psgSample;
+	void (*opn2Sample)(double, double) = md.opn2Sample;
+	mdUnload();
+	md.psgSample = psgSample;
+	md.opn2Sample = opn2Sample;
+	if (size < 0x800) {
+		return false;
+	}
+	md.region = (u8) (region >= 0 ? region : identifyRegion(rom, size, name));
+	md.frequency = md.region == MD_PAL ? 4433618.75 * 12.0 : 315.0 / 88.0 * 1000000.0 * 15.0;
+	md.cpu.minCyclesBetweenSyncs = 0;
+
+	struct MdCart* c = &md.cart;
+	c->romSize = (u32) (size >> 1);
+	c->romMask = roundUp(c->romSize) - 1;
+	c->rom = malloc(sizeof(u16) * (c->romMask + 1));
+	memset(c->rom, 0xff, sizeof(u16) * (c->romMask + 1));
+	for (u32 n = 0; n < c->romSize; ++n) {
+		c->rom[n] = (u16) (rom[n * 2] << 8 | rom[n * 2 + 1]);
+	}
+	identifyStorage(rom, size);
+	if (c->ramMode) {
+		c->ramMask = roundUp(c->ramSize) - 1;
+		size_t bytes = (size_t) (c->ramMask + 1) * (c->ramMode == 1 ? 2 : 1);
+		c->ram = malloc(bytes);
+		memset(c->ram, 0xff, bytes);
+	}
+
+	md.rows = (md.region == MD_PAL ? 294 : 243) * 2;
+	md.canvas = calloc(MD_SCREEN_WIDTH * md.rows, sizeof(u32));
+	md.picture = calloc(MD_SCREEN_WIDTH * md.rows, sizeof(u32));
+	md.ports[0].device = md.ports[1].device = 1;
+	md.ports[0].select = md.ports[1].select = 1;
+	mdPower(false);
+	return true;
+}
+
+void mdUnload(void) {
+	free(md.cart.rom);
+	free(md.cart.ram);
+	free(md.canvas);
+	free(md.picture);
+	memset(&md, 0, sizeof(md));
+}
+
+u32 mdColor(u32 index) {
+	static const u8 lookup[4][8] = {
+		{0, 29, 52, 70, 87, 101, 116, 130},        // shadow
+		{0, 52, 87, 116, 144, 172, 206, 255},      // normal
+		{130, 144, 158, 172, 187, 206, 228, 255},  // highlight
+		{0},
+	};
+	u32 mode = index >> 9 & 3;
+	return (u32) lookup[mode][index & 7] << 16 | (u32) lookup[mode][index >> 3 & 7] << 8 | lookup[mode][index >> 6 & 7];
+}
