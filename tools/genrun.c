@@ -1,0 +1,154 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ * Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE. */
+
+// genrun system game frames: runs a game with no frontend and says what came out, in the form
+// tools/ref/aresrun.cpp says it for ares. system: ms or gg.
+// env: FRAMELOG (a line per frame: its number and the picture's hash), AUDIOOUT (prefix: each sound
+// chip's samples as 16-bit, in <prefix>.<chip>), INPUT=1 (buttons pressed on a schedule), RAWOUT and
+// RAWFRAME (one frame's canvas), REGION (NTSC-U, NTSC-J or PAL instead of the game's first choice),
+// PPMOUT (the last frame as a picture)
+#include "../src/ms/ms.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static uint64_t audioHash = 14695981039346656037ull;
+static FILE* psgOut;
+static FILE* opllOut;
+static uint64_t psgSamples, opllSamples;
+static bool stereo;
+
+static uint64_t fnv(uint64_t hash, const void* data, size_t size) {
+	const unsigned char* bytes = data;
+	while (size--) {
+		hash ^= *bytes++;
+		hash *= 1099511628211ull;
+	}
+	return hash;
+}
+
+static void sample(FILE* out, double value) {
+	int16_t s = (int16_t) lrint(fmax(-32768.0, fmin(32767.0, value * 32768.0)));
+	audioHash = fnv(audioHash, &s, sizeof(s));
+	if (out) {
+		fwrite(&s, sizeof(s), 1, out);
+	}
+}
+
+static void psgSample(double left, double right) {
+	sample(psgOut, left);
+	if (stereo) {
+		sample(psgOut, right);
+	}
+	++psgSamples;
+}
+
+static void opllSample(double value) {
+	sample(opllOut, value);
+	++opllSamples;
+}
+
+static const char* const regionNames[] = { "NTSC-J", "NTSC-U", "PAL" };
+static const char* const boardNames[] = { "", "Sega", "Codemasters", "Korea", "Zemina", "Zemina_Nemesis", "Janggun", "Hicom", "pak4", "Hap2000", "K188in1" };
+
+int main(int argc, char** argv) {
+	if (argc != 4) {
+		fprintf(stderr, "usage: genrun ms|gg game frames\n");
+		return 2;
+	}
+	bool const gg = !strcmp(argv[1], "gg");
+	FILE* file = fopen(argv[2], "rb");
+	if (!file) {
+		fprintf(stderr, "can't open %s\n", argv[2]);
+		return 1;
+	}
+	static u8 rom[64 << 20];
+	size_t const size = fread(rom, 1, sizeof(rom), file);
+	fclose(file);
+
+	struct MsGame game;
+	size_t const length = strlen(argv[2]);
+	msIdentify(rom, size, gg, length > 4 && !strcmp(argv[2] + length - 4, ".sms"), &game);
+	int region = msRegion(game.regions);
+	if (getenv("REGION")) {
+		for (int n = 0; n < 3; ++n) {
+			region = !strcmp(getenv("REGION"), regionNames[n]) ? n : region;
+		}
+	}
+	char regions[32] = "";
+	for (int n = 0; n < 3; ++n) {
+		if (game.regions & 1 << n) {
+			snprintf(regions + strlen(regions), sizeof(regions) - strlen(regions), "%s%s", regions[0] ? ", " : "", regionNames[n]);
+		}
+	}
+	printf("board=%s region=%s (of %s) ms=%s\n", boardNames[game.board], regionNames[region], regions, gg ? game.ms ? "true" : "false" : "");
+
+	stereo = gg;
+	ms.psgSample = psgSample;
+	ms.opllSample = opllSample;
+	if (!msLoad(gg ? MS_GAME_GEAR : MS_MASTER_SYSTEM_I, region, rom, size, &game, NULL, 0)) {
+		fprintf(stderr, "can't load the game\n");
+		return 1;
+	}
+	FILE* frameLog = getenv("FRAMELOG") ? fopen(getenv("FRAMELOG"), "w") : NULL;
+	if (getenv("AUDIOOUT")) {
+		char path[4096];
+		snprintf(path, sizeof(path), "%s.PSG", getenv("AUDIOOUT"));
+		psgOut = fopen(path, "wb");
+		if (ms.hasOpll) {
+			snprintf(path, sizeof(path), "%s.YM2413", getenv("AUDIOOUT"));
+			opllOut = fopen(path, "wb");
+		}
+	}
+	bool const pressing = getenv("INPUT") != NULL;
+	uint64_t const count = strtoull(argv[3], NULL, 10);
+	size_t const pixels = (size_t) MS_SCREEN_WIDTH * (size_t) msScreenHeight();
+	uint64_t videoHash = 0;
+	for (uint64_t frame = 0; frame < count; ++frame) {
+		// Start (Pause on a Master System), 1, Right, 2 and Down in turn, every four seconds.
+		unsigned const phase = (unsigned) (frame % 240);
+		ms.pad[0] = ms.pad[1] = ms.console = 0;
+		if (pressing) {
+			ms.console = phase >= 60 && phase < 66 ? MS_PAUSE : 0;
+			ms.pad[0] = (u8) ((phase >= 120 && phase < 126 ? MS_1 : 0) | (phase >= 150 && phase < 170 ? MS_RIGHT : 0) |
+			                  (phase >= 180 && phase < 186 ? MS_2 : 0) | (phase >= 200 && phase < 220 ? MS_DOWN : 0));
+		}
+		msRunFrame();
+		videoHash = fnv(14695981039346656037ull, ms.picture, pixels * sizeof(u32));
+		if (frameLog) {
+			fprintf(frameLog, "%llu %016llx\n", (unsigned long long) (frame + 1), (unsigned long long) videoHash);
+		}
+		if (getenv("RAWOUT") && frame + 1 == strtoull(getenv("RAWFRAME"), NULL, 10)) {
+			FILE* out = fopen(getenv("RAWOUT"), "wb");
+			if (out) {
+				fwrite(ms.picture, sizeof(u32), pixels, out);
+				fclose(out);
+			}
+		}
+	}
+	if (getenv("PPMOUT")) {
+		FILE* out = fopen(getenv("PPMOUT"), "wb");
+		if (out) {
+			fprintf(out, "P6 %d %d 255\n", MS_SCREEN_WIDTH, msScreenHeight());
+			for (size_t n = 0; n < pixels; ++n) {
+				u32 const c = ms.picture[n];
+				// Game Gear: 4 bits each of red, green and blue; Master System: 2.
+				unsigned const bits = gg ? 4 : 2, most = (1u << bits) - 1;
+				u8 const rgb[3] = { (u8) ((c & most) * 255 / most), (u8) ((c >> bits & most) * 255 / most), (u8) ((c >> 2 * bits & most) * 255 / most) };
+				fwrite(rgb, 1, 3, out);
+			}
+			fclose(out);
+		}
+	}
+	printf("frames=%llu video=%016llx audio=%016llx PSG=%llu", (unsigned long long) count, (unsigned long long) videoHash, (unsigned long long) audioHash,
+	       (unsigned long long) psgSamples);
+	if (ms.hasOpll) {
+		printf(" YM2413=%llu", (unsigned long long) opllSamples);
+	}
+	printf("\n");
+	return 0;
+}

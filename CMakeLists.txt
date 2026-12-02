@@ -1,0 +1,22 @@
+cmake_minimum_required(VERSION 3.13)
+project(armgen C)
+
+set(CMAKE_C_STANDARD 11)
+if(NOT CMAKE_BUILD_TYPE)
+	set(CMAKE_BUILD_TYPE Release)
+endif()
+add_compile_options(-Wall -Wextra)
+
+# The emulator: the chips the consoles share, then each console.
+add_library(armgen STATIC src/sha256.c src/sn76489.c src/ym2413.c src/ms/ms.c src/ms/vdp.c src/ms/cart.c)
+target_include_directories(armgen PUBLIC src)
+target_link_libraries(armgen m)
+
+# genrun, the headless runner the checks against ares use.
+add_executable(genrun tools/genrun.c)
+target_link_libraries(genrun armgen)
+
+# Each chip alone on random input, to compare with ares's own (tools/ref).
+add_executable(z80fuzz tests/z80fuzz.c)
+add_executable(ymfuzz tests/ymfuzz.c src/ym2413.c)
+target_link_libraries(ymfuzz m)

@@ -1,0 +1,202 @@
+/* Copyright (c) 2004-2025 ares team, Near et al
+ * Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ * Ported from ares (ISC); see LICENSES/ISC-ares.txt. */
+#ifndef ARMGEN_MS_H
+#define ARMGEN_MS_H
+
+#include "../common.h"
+#include "../sn76489.h"
+#include "../ym2413.h"
+#include "../z80.h"
+
+// Sega Master System and Game Gear, ares's (ares/ms).
+
+enum { MS_MARK_III, MS_MASTER_SYSTEM_I, MS_MASTER_SYSTEM_II, MS_GAME_GEAR };
+enum { MS_NTSC_J, MS_NTSC_U, MS_PAL };
+enum {
+	MS_BOARD_NONE, MS_BOARD_SEGA, MS_BOARD_CODEMASTERS, MS_BOARD_KOREA, MS_BOARD_ZEMINA, MS_BOARD_ZEMINA_NEMESIS,
+	MS_BOARD_JANGGUN, MS_BOARD_HICOM, MS_BOARD_PAK4, MS_BOARD_HAP2000, MS_BOARD_K188IN1,
+};
+// A controller's buttons, and the console's (Pause on a Master System, Start on a Game Gear).
+enum { MS_UP = 1, MS_DOWN = 2, MS_LEFT = 4, MS_RIGHT = 8, MS_1 = 16, MS_2 = 32, MS_PAUSE = 64, MS_START = 64, MS_RESET = 128 };
+enum { MS_SCREEN_WIDTH = 284, MS_SCREEN_HEIGHT_NTSC = 243, MS_SCREEN_HEIGHT_PAL = 288 };
+
+// A pad's or the Game Gear's D-pad: opposite directions held together give the one pressed last.
+struct MsDpad {
+	u8 yHold, upLatch, downLatch, xHold, leftLatch, rightLatch;
+};
+
+struct MsCart {
+	u8 board;
+	u8* rom;
+	u32 romSize, romMask;
+	u8* ram;
+	u32 ramSize, ramMask;
+	// Sega: $fffc's bits, and the banks.
+	u8 romBankUpper, romBankShift, ramBank2, ramEnableBank2, ramEnableBank3, romWriteEnable;
+	// The banks, each board's own way (Sega: 0-2; Codemasters: 0-2; Korea, Hicom, Hap2000: 0; Zemina: 0-3
+	// and fixed 4-5; Janggun: 0-5; pak4: 0-2 with its registers in reg).
+	u8 romBank[6], reg[4], ramEnable;
+	u16 bank16;  // K188in1's
+};
+
+struct MsVdp {
+	u8 vram[0x4000];
+	u16 cram[32];  // Master System: 6 bits; Game Gear: 12
+	u8 revision;   // 1: 315-5124 (SMS1); 2: 315-5246 (SMS2, Game Gear)
+	struct {
+		u8 code;
+		u16 address;
+		u8 displayEnable, videoMode;
+		u32 vcounter, hcounter;
+		u16 ccounter;  // the C-sync counter
+	} io;
+	struct {
+		u8 control;
+		u32 hcounter;
+		u8 vram, cram;
+	} latch;
+	struct {
+		struct {
+			u8 enable, pending, counter, coincidence;
+		} line;
+		struct {
+			u8 enable, pending;
+		} frame;
+	} irq;
+	struct {
+		struct {
+			u8 hscrollLock, vscrollLock, nameTableAddress, colorTableAddress, patternTableAddress, hscroll, vscroll;
+		} io;
+		struct {
+			u8 hscroll, vscroll;
+		} latch;
+		struct {
+			u8 color, palette, priority;
+		} output;
+	} background;
+	struct {
+		struct {
+			i16 x, y;
+			u8 pattern, color;
+		} objects[8];
+		struct {
+			u8 zoom, size, shift, attributeTableAddress, patternTableAddress, overflowIndex, overflow, collision;
+		} io;
+		struct {
+			u8 color;
+		} output;
+	} sprite;
+	struct {
+		struct {
+			u8 externalSync, leftClip, backdropColor;
+		} io;
+		u32* output;
+	} dac;
+	// Where its line is: the clock of 684 it does next, whether the line draws, and whether the line
+	// before still has its end to do (ares's thread, stopped there).
+	u32 position;
+	u8 drawing, ended, y;
+};
+
+struct Ms {
+	u8 model, region;
+	bool gameGearMs;  // a Master System game on a Game Gear
+	bool hasOpll;     // the FM unit, in Japanese consoles
+	double colorburst;
+	struct Thread cpuThread, vdpThread, psgThread, opllThread;
+	struct Z80 z80;
+	u8 ram[0x2000];
+	struct {
+		u8 nmiLine, irqLine;
+	} state;
+	struct {
+		u8 ioEnable, biosEnable, ramEnable, cardEnable, cartridgeEnable, expansionEnable, mdr, pullup, pulldown;
+	} bus;
+	// The Game Gear's serial port.
+	struct {
+		u8 parallelData, dataDirection, nmiEnable, transmitData, receiveData, transmitFull, receiveFull, framingError, unknown, baudRate;
+	} sio;
+	struct {
+		u8* rom;
+		u32 mask;
+		u8 romBank[3];
+	} bios;
+	struct MsCart cart;
+	struct MsVdp vdp;
+	struct {
+		struct Sn76489 chip;
+		u8 mute, enable;
+		double volume[16];
+	} psg;
+	struct {
+		struct Ym2413 chip;
+		u8 mute;
+	} opll;
+	struct {
+		u8 trDirection, thDirection, trLevel, thLevel;
+		struct MsDpad dpad;
+	} port[2];
+	// The console's own controls as last read (ares's nodes' values), and the Game Gear's D-pad.
+	struct {
+		u8 pause, reset, start;
+		struct MsDpad dpad;
+	} controls;
+
+	// What is held now: each controller's buttons, and the console's (the Game Gear's are pad[0]'s
+	// with MS_START). The frontend sets them before each frame.
+	u8 pad[2], console;
+	// The picture: 284 wide, 243 or 288 lines, each pixel a colour (6 bits on a Master System, 12 on a
+	// Game Gear). picture is the frame last finished, canvas the one being drawn.
+	u32 screens[2][MS_SCREEN_WIDTH * MS_SCREEN_HEIGHT_PAL];
+	u32* canvas;
+	u32* picture;
+	bool frame;
+	// The sound chips' samples as they are made: the PSG's (one value on a Master System, left and
+	// right on a Game Gear) at colorburst / 16 Hz, and the FM unit's at colorburst / 72 Hz.
+	void (*psgSample)(double left, double right);
+	void (*opllSample)(double sample);
+};
+
+extern struct Ms ms;
+
+// What mia knows of a game by its SHA-256: the regions it runs on (bits 1 << MS_NTSC_J ...), its
+// board, save RAM and controllers.
+struct MsGame {
+	u8 regions, board;
+	u32 ram;
+	bool paddle, sportsPad, ms;
+};
+void msIdentify(const u8* rom, size_t size, bool gameGear, bool smsExtension, struct MsGame* game);
+// The region ares's frontend picks by default: NTSC-U when the game runs there, else the first of
+// NTSC-J, NTSC-U and PAL it lists.
+int msRegion(u8 regions);
+
+// model and region as above; rom is copied. save: the save RAM's contents, or NULL for new (0xff).
+bool msLoad(int model, int region, const u8* rom, size_t size, const struct MsGame* game, const u8* save, size_t saveSize);
+void msUnload(void);
+void msPower(void);
+// Runs to the end of the frame: ms.picture is it.
+void msRunFrame(void);
+int msScreenHeight(void);
+
+// cart.c
+u8 msCartRead(u16 address, u8 data);
+void msCartWrite(u16 address, u8 data);
+void msCartPower(void);
+// vdp.c
+void msVdpPower(void);
+void msVdpRun(void);
+u8 msVdpVcounterQuery(void);
+u8 msVdpHcounterQuery(void);
+void msVdpHcounterLatch(void);
+u8 msVdpDataRead(void);
+u8 msVdpStatus(void);
+void msVdpDataWrite(u8 data);
+void msVdpControl(u8 data);
+// ms.c, for the VDP: the frame is done (the controls are read there, as ares reads them).
+void msFrameEvent(void);
+
+#endif

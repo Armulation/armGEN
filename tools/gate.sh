@@ -1,0 +1,35 @@
+#!/bin/bash
+# gate.sh list [frames]: each game of the list in ares (aresrun) and here (genrun), buttons pressed on
+# a schedule: every frame's picture and every sound chip's samples compared. A line of the list is
+# "ms|gg <path to a .sms or .gg file, or a .zip of one>". ARESRUN and GENRUN name the two programs,
+# OUT where the work goes (default /tmp/armgen-gate), JOBS how many games run at once (default 4).
+# Zips are unpacked into OUT, never beside the game.
+here=$(cd "$(dirname "$0")" && pwd); frames=${2:-1800}; out=${OUT:-/tmp/armgen-gate}; mkdir -p "$out"
+aresrun=${ARESRUN:-$here/../build-ref/b/aresrun}; genrun=${GENRUN:-$here/../build/genrun}
+one() {
+	local system=${1%% *} path=${1#* } n w game r a
+	n=$(basename "$path" | tr -cd 'A-Za-z0-9' | cut -c1-40)-$(echo "$path" | md5sum | cut -c1-6); w=$out/$n; mkdir -p "$w/rom"
+	case $path in
+	*.zip) unzip -o -q "$path" -d "$w/rom"; game=$(find "$w/rom" -type f \( -iname '*.sms' -o -iname '*.gg' \) | head -1);;
+	*) game=$path;;
+	esac
+	(cd "$w" && INPUT=1 FRAMELOG=$w/a.f AUDIOOUT=$w/a timeout 900 "$aresrun" $system "$game" $frames > "$w/a.out" 2>&1)
+	(cd "$w" && INPUT=1 FRAMELOG=$w/m.f AUDIOOUT=$w/m timeout 900 "$genrun" $system "$game" $frames > "$w/m.out" 2>&1)
+	r=same
+	[ -s "$w/a.f" ] && [ "$(wc -l < "$w/a.f")" = "$frames" ] || r="NO REFERENCE"
+	if [ "$r" = same ]; then
+		[ "$(head -1 "$w/a.out")" = "$(head -1 "$w/m.out")" ] || r="GAME $(head -1 "$w/a.out") / $(head -1 "$w/m.out")"
+		cmp -s "$w/a.f" "$w/m.f" || r="PICTURE from frame $(diff "$w/a.f" "$w/m.f" | sed -n 2p | cut -d' ' -f2)"
+		for chip in PSG YM2413; do
+			[ -e "$w/a.$chip" ] || [ -e "$w/m.$chip" ] || continue
+			a=$(python3 "$here/audiocmp.py" "$w/a.$chip" "$w/m.$chip" $([ $system = gg ] && [ $chip = PSG ] && echo 2 || echo 1) 2>&1)
+			[ "$a" = same ] || r="$r, $chip $a"
+		done
+	fi
+	distinct=$(cut -d' ' -f2 "$w/m.f" 2>/dev/null | sort -u | wc -l)
+	echo "$system $(basename "$path" | cut -c1-60): $r ($(sed -n 's/^board=\([^ ]*\) region=\([^ ]*\).*/\1 \2/p' "$w/m.out"), $distinct pictures)"
+	rm -rf "$w/rom" "$w"/a.PSG "$w"/m.PSG "$w"/a.YM2413 "$w"/m.YM2413
+}
+export -f one; export here frames out aresrun genrun
+grep -v '^#' "$1" | grep . | xargs -d '\n' -P "${JOBS:-4}" -I{} bash -c 'one "$1"' _ {} | tee "$out/result.txt"
+echo "same: $(grep -c ': same' "$out/result.txt") of $(grep -c . "$out/result.txt")"

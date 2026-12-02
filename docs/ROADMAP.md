@@ -1,0 +1,15 @@
+# Roadmap
+
+Each step ends with its part matching ares in `tools/gate.sh` or a test of its own.
+
+1. **Master System and Game Gear.** Z80, VDP, PSG, FM unit, the cartridge boards, mia's table of
+   games. Done; left: the BIOS, the paddle, Sports Pad and Light Phaser, save RAM and save states.
+2. **Mega Drive.** 68000, the VDP (ares's accurate one first, as the reference for a faster one),
+   YM2612, PSG, the Z80 side, cartridge boards and their save memory, controllers.
+3. **Mega CD.** The second 68000, the CD drive and its controller, the graphics ASIC, PCM, CD
+   audio, backup RAM. Discs as cue/bin and CHD.
+4. **32X.** The two SH-2s, its VDP and PWM sound.
+5. **Product.** A libretro core, the Armulators app, save states, run-ahead, rewind, netplay,
+   achievements, options.
+6. **Speed.** Line and span renderers checked against the pixel ones, the sound chips batched,
+   recompilers for the SH-2s, and Balanced and Fast modes as in the other Armulators cores.
