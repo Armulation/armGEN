@@ -11,7 +11,7 @@ checked against ares itself, frame by frame and sample by sample.
 |---|---|
 | Master System, Game Gear | Runs. Pictures and sound match ares on the games checked. |
 | SG-1000 | Runs. Pictures and sound match ares on the cartridge games checked. |
-| Mega Drive | Runs: 68000, Z80, VDP, YM2612, PSG, three- and six-button pads, save RAM, serial EEPROMs, the J-Cart and Realtec boards and Virtua Racing's SVP chip (which needs the chip's own 2 KiB ROM, `svp.rom`). Pictures and sound match ares on the games checked. Not yet: the mouse, the TMSS. |
+| Mega Drive | Runs: 68000, Z80, VDP, YM2612, PSG, three- and six-button pads, save RAM, serial EEPROMs, the J-Cart and Realtec boards and Virtua Racing's SVP chip. The chip's own 2 KiB ROM isn't included or needed: it only starts the chip, which here starts in the state that ROM is seen to leave. (A copy is used if one is given.) Pictures and sound match ares on the games checked. Not yet: the mouse, the TMSS. |
 | Mega CD | Not started |
 | 32X | Not started |
 

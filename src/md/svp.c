@@ -724,6 +724,11 @@ void mdSvpHblank(bool line) {
 	s.IRQ = (u8) ((s.IRQ & ~4) | line << 2);  // INT1
 }
 
+// The clocks its own ROM takes before the game's program starts, for when there is no copy of it.
+u32 mdSvpBootClocks(void) {
+	return s.haveRom ? 0 : 64;
+}
+
 void mdSvpPower(void) {
 	threadFrequency(&md.cartThread, 23000000);
 	memset(s.RAM, 0, sizeof(s.RAM));
@@ -745,4 +750,26 @@ void mdSvpPower(void) {
 	s.STATUS = 0;
 	s.WRAM = 0;
 	s.stage = 0;
+
+	if (!s.haveRom) {
+		// Without the chip's own ROM. Watched from outside on a real copy, that ROM runs once, from power
+		// on: 46 instructions in 64 clocks, touching nothing the 68000 can see in that time, and then
+		// the game's program starts at $400 with the chip as below. Virtua Racing never goes back into
+		// it (a minute of play on two versions), so that is all of it that is reproduced here: the
+		// three pairs of words it leaves at the end of the chip's RAM jump back into it, and what it
+		// would do then isn't known.
+		flag(7, 0);
+		s.IRQ = 0;
+		s.PC = 0x0400;
+		s.R[6] = 0xfc;
+		s.PM0 = 0xe000;
+		s.PMC = 0x080000e8;
+		s.PMAC[0][4] = 0x080000e8;
+		s.PMAC[1][4] = 0x081c8400;
+		for (int n = 0x3fa; n < 0x400; n += 2) {
+			s.iram[n] = 0x0860;
+			s.iram[n + 1] = 0xfc04;
+		}
+		s.stage = 2;
+	}
 }

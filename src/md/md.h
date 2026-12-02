@@ -232,7 +232,8 @@ struct MdSvp {
 	u32 P;
 	u8 R[8];
 	u8 IRQ;
-	u16 srom[1024];   // its own ROM
+	bool haveRom;
+	u16 srom[1024];   // its own ROM, if there is a copy of it
 	u16 iram[1024];
 	u16 dram[65536];  // shared with the 68000
 	u16 PM0, PM1, PM2, XST, PM4, PM5;
@@ -325,7 +326,8 @@ extern struct Md md;
 // md.c
 bool mdLoad(const u8* rom, size_t size, const char* name, int region);  // region: MD_* or -1 to pick
 void mdSetPads(int first, int second);
-// The SVP chip's own ROM (2 KiB), which Virtua Racing needs: games loaded from now on find it. NULL: none.
+// A copy of the SVP chip's own ROM (2 KiB): games loaded from now on use it. NULL: none, and the chip
+// starts as that ROM is seen to leave it (svp.c).
 void mdSetSvpRom(const u8* rom);  // MD_PAD_*: the pads games loaded from now on find plugged in
 void mdUnload(void);
 void mdPower(bool reset);
@@ -360,6 +362,7 @@ static inline bool mdCpuLower(unsigned interrupt) {
 // svp.c
 void mdSvpRun(void);
 void mdSvpPower(void);
+u32 mdSvpBootClocks(void);
 u16 mdSvpRead(u32 address, u16 data);
 void mdSvpWrite(unsigned upper, unsigned lower, u32 address, u16 data);
 u16 mdSvpReadIO(u32 address, u16 data);

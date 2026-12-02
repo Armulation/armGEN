@@ -667,6 +667,9 @@ void mdPower(bool reset) {
 			md.threads[n]->clock = n;
 		}
 	}
+	if (md.cart.board == MD_BOARD_SVP) {
+		md.cartThread.clock += md.cartThread.scalar * mdSvpBootClocks();
+	}
 	md.active = MD_ACTIVE_CPU;
 }
 
@@ -851,9 +854,10 @@ static void identifyStorage(u8* rom, size_t* length) {
 		--titleLength;
 	}
 	title[titleLength] = 0;
-	if (!strcmp(title, "Virtua Racing") && svpRom) {
+	if (!strcmp(title, "Virtua Racing")) {
 		c->board = MD_BOARD_SVP;
-		for (int n = 0; n < 1024; ++n) {
+		md.svp.haveRom = svpRom != NULL;
+		for (int n = 0; svpRom && n < 1024; ++n) {
 			md.svp.srom[n] = (u16) (svpRom[n * 2] << 8 | svpRom[n * 2 + 1]);
 		}
 		return;
