@@ -3,12 +3,14 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  * Ported from ares (ISC); see LICENSES/ISC-ares.txt. */
+#define _GNU_SOURCE
 #include "disc.h"
 
 #include <libchdr/chd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 static inline u8 bcdEncode(unsigned value) {
 	return (u8) ((value & 0xff) / 10 << 4 | (value & 0xff) % 10);
@@ -349,82 +351,16 @@ static bool sessionDecode(struct DiscSession* s, const u8* data, u32 sectors) {
 	return true;
 }
 
-struct Disc* discOpen(const char* path) {
-	chd_file* chd;
-	if (chd_open(path, CHD_OPEN_READ, NULL, &chd) != CHDERR_NONE) {
-		return NULL;
-	}
-	struct Disc* disc = calloc(1, sizeof(*disc));
-	disc->file = chd;
-	disc->hunkBytes = chd_get_header(chd)->hunkbytes;
-	disc->hunkNumber = -1;
-	if (disc->hunkBytes % 2448) {
-		discClose(disc);
-		return NULL;
-	}
-	disc->hunk = malloc(disc->hunkBytes);
-
-	// The tracks, as ares's Decode::CHD lists them.
-	u32 discLba = 0, chdLba = 0;
-	while (disc->chdTrackCount < 100) {
-		char metadata[256], type[256], subtype[256], pgtype[256] = "", pgsub[256];
-		u32 size;
-		int number, frames, pregap = 0, postgap = 0;
-		if (chd_get_metadata(chd, CDROM_TRACK_METADATA2_TAG, disc->chdTrackCount, metadata, sizeof(metadata), &size, NULL, NULL) == CHDERR_NONE) {
-			if (sscanf(metadata, CDROM_TRACK_METADATA2_FORMAT, &number, type, subtype, &frames, &pregap, pgtype, pgsub, &postgap) != 8) {
-				discClose(disc);
-				return NULL;
-			}
-		} else if (chd_get_metadata(chd, CDROM_TRACK_METADATA_TAG, disc->chdTrackCount, metadata, sizeof(metadata), &size, NULL, NULL) == CHDERR_NONE) {
-			if (sscanf(metadata, CDROM_TRACK_METADATA_FORMAT, &number, type, subtype, &frames) != 4) {
-				discClose(disc);
-				return NULL;
-			}
-		} else {
-			break;
-		}
-		if (!strstr(type, "_RAW") && !strstr(type, "AUDIO") && !strstr(type, "MODE1")) {
-			discClose(disc);
-			return NULL;
-		}
-		bool pregapInFile = pregap > 0 && pgtype[0] == 'V';
-		int track1Pregap = number == 1 && !pregapInFile ? 2 * 75 : 0;
-		struct DiscChdTrack* track = &disc->chdTracks[disc->chdTrackCount++];
-		track->number = (u8) number;
-		track->type = !strcmp(type, "AUDIO") ? 0 : !strcmp(type, "MODE1") ? 2 : 1;
-#define ADD(n, first, last, at) track->indices[track->indexCount].number = (n), track->indices[track->indexCount].lba = (first), \
-	track->indices[track->indexCount].end = (last), track->indices[track->indexCount++].chdLba = (at)
-		if (pregap > 0 || track1Pregap > 0) {
-			if (pregapInFile) {
-				if (pregap > frames) {
-					discClose(disc);
-					return NULL;
-				}
-				ADD(0, (i32) discLba, (i32) discLba + pregap - 1, (i32) chdLba);
-				discLba += (u32) pregap, chdLba += (u32) pregap, frames -= pregap;
-			} else if (number == 1 && track1Pregap) {
-				ADD(0, -track1Pregap, -1, -1);
-			}
-		}
-		ADD(1, (i32) discLba, (i32) discLba + frames - 1, (i32) chdLba);
-		discLba += (u32) frames;
-		chdLba += (u32) frames;
-		chdLba = (chdLba + 3) / 4 * 4;
-		if (postgap > 0) {
-			ADD(2, (i32) discLba, (i32) discLba + postgap - 1, -1);
-			discLba += (u32) postgap;
-		}
-#undef ADD
-	}
-
-	// The session those make (nall's vfs::cdrom), its subchannel, and the session read back from that.
+// The session a list of tracks makes (as nall's vfs::cdrom makes one), its subchannel, and the session
+// read back from that, which is what a drive gets.
+static bool discFinish(struct Disc* disc) {
 	struct DiscSession* made = malloc(sizeof(*made));
 	sessionReset(made);
 	made->leadIn.lba = -(DISC_LEAD_IN_SECTORS + DISC_TRACK1_PREGAP);
 	made->leadIn.end = -DISC_TRACK1_PREGAP - 1;
 	i32 lbaIndex = 0;
-	for (u32 t = 0; t < disc->chdTrackCount; ++t) {
-		const struct DiscChdTrack* track = &disc->chdTracks[t];
+	for (u32 t = 0; t < disc->trackCount; ++t) {
+		const struct DiscFileTrack* track = &disc->tracks[t];
 		if (track->number > 99) {
 			continue;
 		}
@@ -449,19 +385,276 @@ struct Disc* discOpen(const char* path) {
 	disc->sectors = (u32) (DISC_LEAD_IN_SECTORS + DISC_TRACK1_PREGAP + lbaIndex + DISC_LEAD_OUT_SECTORS);
 	disc->subchannel = sessionEncode(made, (u32) abs(made->leadIn.lba) + (u32) made->leadOut.end + 1);
 	free(made);
-	if (!disc->subchannel || !sessionDecode(&disc->session, disc->subchannel, disc->sectors)) {
+	return disc->subchannel && sessionDecode(&disc->session, disc->subchannel, disc->sectors);
+}
+
+#define ADD(track, n, first, last, at, which, where) \
+	(track)->indices[(track)->indexCount].number = (n), (track)->indices[(track)->indexCount].lba = (first), \
+	(track)->indices[(track)->indexCount].end = (last), (track)->indices[(track)->indexCount].chdLba = (at), \
+	(track)->indices[(track)->indexCount].file = (which), (track)->indices[(track)->indexCount++].offset = (where)
+
+static struct Disc* openChd(const char* path) {
+	chd_file* chd;
+	if (chd_open(path, CHD_OPEN_READ, NULL, &chd) != CHDERR_NONE) {
+		return NULL;
+	}
+	struct Disc* disc = calloc(1, sizeof(*disc));
+	disc->chd = chd;
+	disc->hunkBytes = chd_get_header(chd)->hunkbytes;
+	disc->hunkNumber = -1;
+	if (disc->hunkBytes % 2448) {
+		discClose(disc);
+		return NULL;
+	}
+	disc->hunk = malloc(disc->hunkBytes);
+
+	// The tracks, as ares's Decode::CHD lists them.
+	u32 discLba = 0, chdLba = 0;
+	while (disc->trackCount < 100) {
+		char metadata[256], type[256], subtype[256], pgtype[256] = "", pgsub[256];
+		u32 size;
+		int number, frames, pregap = 0, postgap = 0;
+		if (chd_get_metadata(chd, CDROM_TRACK_METADATA2_TAG, disc->trackCount, metadata, sizeof(metadata), &size, NULL, NULL) == CHDERR_NONE) {
+			if (sscanf(metadata, CDROM_TRACK_METADATA2_FORMAT, &number, type, subtype, &frames, &pregap, pgtype, pgsub, &postgap) != 8) {
+				discClose(disc);
+				return NULL;
+			}
+		} else if (chd_get_metadata(chd, CDROM_TRACK_METADATA_TAG, disc->trackCount, metadata, sizeof(metadata), &size, NULL, NULL) == CHDERR_NONE) {
+			if (sscanf(metadata, CDROM_TRACK_METADATA_FORMAT, &number, type, subtype, &frames) != 4) {
+				discClose(disc);
+				return NULL;
+			}
+		} else {
+			break;
+		}
+		if (!strstr(type, "_RAW") && !strstr(type, "AUDIO") && !strstr(type, "MODE1")) {
+			discClose(disc);
+			return NULL;
+		}
+		bool pregapInFile = pregap > 0 && pgtype[0] == 'V';
+		int track1Pregap = number == 1 && !pregapInFile ? 2 * 75 : 0;
+		struct DiscFileTrack* track = &disc->tracks[disc->trackCount++];
+		track->number = (u8) number;
+		track->type = !strcmp(type, "AUDIO") ? 0 : !strcmp(type, "MODE1") ? 2 : 1;
+		track->swap = track->type == 0;
+		track->loop = -1;
+		if (pregap > 0 || track1Pregap > 0) {
+			if (pregapInFile) {
+				if (pregap > frames) {
+					discClose(disc);
+					return NULL;
+				}
+				ADD(track, 0, (i32) discLba, (i32) discLba + pregap - 1, (i32) chdLba, -1, 0);
+				discLba += (u32) pregap, chdLba += (u32) pregap, frames -= pregap;
+			} else if (number == 1 && track1Pregap) {
+				ADD(track, 0, -track1Pregap, -1, -1, -1, 0);
+			}
+		}
+		ADD(track, 1, (i32) discLba, (i32) discLba + frames - 1, (i32) chdLba, -1, 0);
+		discLba += (u32) frames;
+		chdLba += (u32) frames;
+		chdLba = (chdLba + 3) / 4 * 4;
+		if (postgap > 0) {
+			ADD(track, 2, (i32) discLba, (i32) discLba + postgap - 1, -1, -1, 0);
+			discLba += (u32) postgap;
+		}
+	}
+	if (!discFinish(disc)) {
 		discClose(disc);
 		return NULL;
 	}
 	return disc;
 }
 
+// A time of a cue sheet, mm:ss:ff, in sectors.
+static i32 cueTime(const char* text) {
+	unsigned m = 0, s = 0, f = 0;
+	sscanf(text, "%u:%u:%u", &m, &s, &f);
+	return (i32) (m * 60 * 75 + s * 75 + f);
+}
+
+// Where a .wav file's samples start and how many bytes there are, or false if it isn't 16-bit stereo at 44100 Hz.
+static bool wavData(FILE* file, u64* offset, u64* size) {
+	u8 head[12], chunk[8], format[16];
+	if (fread(head, 1, 12, file) != 12 || memcmp(head, "RIFF", 4) || memcmp(head + 8, "WAVE", 4)) {
+		return false;
+	}
+	bool known = false;
+	while (fread(chunk, 1, 8, file) == 8) {
+		u32 length = (u32) chunk[4] | chunk[5] << 8 | chunk[6] << 16 | (u32) chunk[7] << 24;
+		if (!memcmp(chunk, "fmt ", 4)) {
+			if (length < 16 || fread(format, 1, 16, file) != 16) {
+				return false;
+			}
+			known = format[0] == 1 && format[1] == 0 && format[2] == 2 && (format[4] | format[5] << 8 | format[6] << 16) == 44100 && format[14] == 16;
+			fseek(file, (long) (length - 16 + (length & 1)), SEEK_CUR);
+		} else if (!memcmp(chunk, "data", 4)) {
+			*offset = (u64) ftell(file);
+			*size = length;
+			return known;
+		} else {
+			fseek(file, (long) (length + (length & 1)), SEEK_CUR);
+		}
+	}
+	return false;
+}
+
+// A cue sheet, read as the format has it (not as ares reads one: it lays the tracks of a single file
+// with no INDEX 00 lines on top of each other). The first track gets the two seconds before it that
+// every disc has; a PREGAP or POSTGAP is silence that isn't in the file; INDEX 00 to INDEX 01 is a
+// pregap that is.
+static struct Disc* openCue(const char* path) {
+	FILE* cue = fopen(path, "rb");
+	if (!cue) {
+		return NULL;
+	}
+	struct Disc* disc = calloc(1, sizeof(*disc));
+	disc->hunkNumber = -1;
+	char folder[4096];
+	snprintf(folder, sizeof(folder), "%s", path);
+	char* slash = strrchr(folder, '/');
+	if (slash) {
+		slash[1] = 0;
+	} else {
+		folder[0] = 0;
+	}
+
+	char line[4096];
+	i32 fileBase = 0;          // the disc sector the current file's first sector is at, gaps apart
+	i32 gap = 0;               // sectors put in so far that aren't in the current file
+	u64 fileOffset = 0, fileSize = 0;
+	i32 file = -1;
+	u32 sectorSize = 2352;
+	struct DiscFileTrack* track = NULL;
+	i32 pendingPregap = 0;
+	// The index of a track that is still open: it ends where the next thing in the file starts.
+	struct DiscFileTrack* open = NULL;
+#define CLOSE(position) \
+	if (open) { \
+		open->indices[open->indexCount - 1].end = fileBase + gapAtOpen + (position) - 1; \
+		open = NULL; \
+	}
+	i32 gapAtOpen = 0;
+	bool failed = false;
+	while (!failed && fgets(line, sizeof(line), cue)) {
+		char* text = line;
+		while (*text == ' ' || *text == '\t') {
+			++text;
+		}
+		text[strcspn(text, "\r\n")] = 0;
+		if (!strncasecmp(text, "FILE ", 5)) {
+			// The file before ends at its last sector.
+			if (file >= 0) {
+				i32 sectors = (i32) (fileSize / sectorSize);
+				CLOSE(sectors);
+				fileBase += gap + sectors;
+				gap = 0;
+			}
+			char* first = strchr(text, '"');
+			char* last = strrchr(text, '"');
+			char name[4096], full[8192];
+			if (first && last && last > first) {
+				snprintf(name, sizeof(name), "%.*s", (int) (last - first - 1), first + 1);
+			} else {
+				sscanf(text + 5, "%4095s", name);
+			}
+			snprintf(full, sizeof(full), "%s%s", folder, name);
+			FILE* opened = fopen(full, "rb");
+			if (!opened || disc->fileCount >= 100) {
+				failed = true;
+				break;
+			}
+			file = (i32) disc->fileCount;
+			disc->files[disc->fileCount++] = opened;
+			const char* type = last ? last + 1 : "";
+			if (strcasestr(type, "WAVE")) {
+				if (!wavData(opened, &fileOffset, &fileSize)) {
+					failed = true;
+				}
+			} else {
+				fseek(opened, 0, SEEK_END);
+				fileOffset = 0;
+				fileSize = (u64) ftell(opened);
+			}
+		} else if (!strncasecmp(text, "TRACK ", 6)) {
+			unsigned number = 0;
+			char type[64] = "";
+			sscanf(text + 6, "%u %63s", &number, type);
+			if (file < 0 || number < 1 || number > 99 || disc->trackCount >= 100) {
+				failed = true;
+				break;
+			}
+			track = &disc->tracks[disc->trackCount++];
+			track->number = (u8) number;
+			track->type = !strcasecmp(type, "AUDIO") ? 0 : !strcasecmp(type, "MODE1/2048") ? 2 : 1;
+			track->loop = -1;
+			sectorSize = track->type == 2 ? 2048 : 2352;
+			pendingPregap = 0;
+		} else if (!strncasecmp(text, "PREGAP ", 7) && track) {
+			pendingPregap = cueTime(text + 7);
+		} else if (!strncasecmp(text, "INDEX ", 6) && track && track->indexCount < 3) {
+			unsigned number = 0;
+			char time[64] = "";
+			sscanf(text + 6, "%u %63s", &number, time);
+			i32 position = cueTime(time);
+			CLOSE(position);
+			if (pendingPregap) {
+				// Silence before the track that the file doesn't hold.
+				ADD(track, 0, fileBase + gap + position, fileBase + gap + position + pendingPregap - 1, -1, -1, 0);
+				gap += pendingPregap;
+				pendingPregap = 0;
+			} else if (track->number == 1 && number == 1 && track->indexCount == 0 && fileBase + gap + position == 0) {
+				ADD(track, 0, -DISC_TRACK1_PREGAP, -1, -1, -1, 0);
+			}
+			if (number > 1) {
+				continue;  // further indexes are part of the track
+			}
+			ADD(track, (u8) number, fileBase + gap + position, 0, -1, file, fileOffset + (u64) position * sectorSize);
+			open = track;
+			gapAtOpen = gap;
+		} else if (!strncasecmp(text, "POSTGAP ", 8) && track) {
+			// Silence after the track: it is placed when the track's end is known, so here only if it is the file's last.
+			i32 length = cueTime(text + 8);
+			i32 sectors = (i32) (fileSize / sectorSize);
+			CLOSE(sectors);
+			ADD(track, 2, fileBase + gap + sectors, fileBase + gap + sectors + length - 1, -1, -1, 0);
+			gap += length;
+		} else if (!strncasecmp(text, "REM LOOP ", 9) && track) {
+			track->loop = atoi(text + 9);
+		} else if (!strncasecmp(text, "REM NOLOOP", 10) && track) {
+			track->noLoop = true;
+		}
+	}
+	fclose(cue);
+	if (file >= 0) {
+		CLOSE((i32) (fileSize / sectorSize));
+	}
+#undef CLOSE
+	if (failed || !disc->trackCount || !discFinish(disc)) {
+		discClose(disc);
+		return NULL;
+	}
+	return disc;
+}
+#undef ADD
+
+struct Disc* discOpen(const char* path) {
+	size_t length = strlen(path);
+	if (length > 4 && !strcasecmp(path + length - 4, ".cue")) {
+		return openCue(path);
+	}
+	return openChd(path);
+}
+
 void discClose(struct Disc* disc) {
 	if (!disc) {
 		return;
 	}
-	if (disc->file) {
-		chd_close(disc->file);
+	if (disc->chd) {
+		chd_close(disc->chd);
+	}
+	for (u32 n = 0; n < disc->fileCount; ++n) {
+		fclose(disc->files[n]);
 	}
 	free(disc->hunk);
 	free(disc->subchannel);
@@ -470,32 +663,40 @@ void discClose(struct Disc* disc) {
 
 void discRead(struct Disc* disc, i32 lba, u8 data[2352]) {
 	memset(data, 0, 2352);
-	for (u32 t = 0; t < disc->chdTrackCount; ++t) {
-		const struct DiscChdTrack* track = &disc->chdTracks[t];
+	for (u32 t = 0; t < disc->trackCount; ++t) {
+		const struct DiscFileTrack* track = &disc->tracks[t];
 		for (u32 i = 0; i < track->indexCount; ++i) {
 			if (track->indices[i].end < 0 || lba < track->indices[i].lba || lba > track->indices[i].end) {
 				continue;
 			}
-			if (track->indices[i].chdLba < 0) {
+			u8 raw[2352] = {0};
+			if (track->indices[i].chdLba >= 0) {
+				u64 at = (u64) (lba - track->indices[i].lba + track->indices[i].chdLba) * 2448;
+				i32 hunk = (i32) (at / disc->hunkBytes);
+				if (hunk != disc->hunkNumber) {
+					disc->hunkNumber = chd_read(disc->chd, (u32) hunk, disc->hunk) == CHDERR_NONE ? hunk : -1;
+					if (disc->hunkNumber < 0) {
+						memset(disc->hunk, 0, disc->hunkBytes);
+					}
+				}
+				memcpy(raw, disc->hunk + at % disc->hunkBytes, 2352);
+			} else if (track->indices[i].file >= 0) {
+				u32 size = track->type == 2 ? 2048 : 2352;
+				FILE* file = disc->files[track->indices[i].file];
+				fseeko(file, (off_t) (track->indices[i].offset + (u64) (lba - track->indices[i].lba) * size), SEEK_SET);
+				if (fread(raw, 1, size, file) != size) {
+					// (past the end of a file that is short: the rest is silence)
+				}
+			} else {
 				return;
 			}
-			u64 at = (u64) (lba - track->indices[i].lba + track->indices[i].chdLba) * 2448;
-			i32 hunk = (i32) (at / disc->hunkBytes);
-			if (hunk != disc->hunkNumber) {
-				disc->hunkNumber = chd_read(disc->file, (u32) hunk, disc->hunk) == CHDERR_NONE ? hunk : -1;
-				if (disc->hunkNumber < 0) {
-					memset(disc->hunk, 0, disc->hunkBytes);
-				}
-			}
-			const u8* source = disc->hunk + at % disc->hunkBytes;
-			if (track->type == 0) {
-				// Audio is the other way round in a CHD.
+			if (track->type == 0 && track->swap) {
 				for (int n = 0; n < 2352; n += 2) {
-					data[n] = source[n + 1];
-					data[n + 1] = source[n];
+					data[n] = raw[n + 1];
+					data[n + 1] = raw[n];
 				}
-			} else if (track->type == 1) {
-				memcpy(data, source, 2352);
+			} else if (track->type != 2) {
+				memcpy(data, raw, 2352);
 			} else {
 				// 2048 bytes a sector: ares rebuilds the sync, the header and the error correction.
 				// NOT DONE (the Reed-Solomon parity): the data is in place and the parity is left zero.
@@ -505,7 +706,7 @@ void discRead(struct Disc* disc, i32 lba, u8 data[2352]) {
 				discMsfFromAba(lba + DISC_TRACK1_PREGAP, msf);
 				data[12] = bcdEncode(msf[0]), data[13] = bcdEncode(msf[1]), data[14] = bcdEncode(msf[2]);
 				data[15] = 0x01;
-				memcpy(data + 16, source, 2048);
+				memcpy(data + 16, raw, 2048);
 			}
 			return;
 		}

@@ -57,6 +57,7 @@ static uint64_t fnv(uint64_t hash, const void* data, size_t size) {
 struct Runner : ares::Platform {
   std::shared_ptr<mia::Pak> game;
   std::shared_ptr<mia::Pak> firmware;  //a Mega CD's BIOS and backup RAM
+  std::shared_ptr<mia::Pak> compactDisc;  //the disc, when the game is a cartridge that uses the CD unit (DISC=path)
   bool disc = false;
   std::shared_ptr<vfs::directory> system = std::make_shared<vfs::directory>();
   FILE* frameLog = nullptr;
@@ -69,8 +70,8 @@ struct Runner : ares::Platform {
 
   auto pak(ares::Node::Object node) -> std::shared_ptr<vfs::directory> override {
     if(node->name() == "Master System" || node->name() == "Game Gear" || node->name() == "Mega Drive" || node->name() == "SG-1000") return system;
-    if(node->name() == "Mega CD Disc") return game->pak;
-    if(node->name().endsWith("Cartridge")) return disc ? std::shared_ptr<vfs::directory>{} : game->pak;
+    if(node->name() == "Mega CD Disc") return compactDisc ? compactDisc->pak : game->pak;
+    if(node->name().endsWith("Cartridge")) return disc && !compactDisc ? std::shared_ptr<vfs::directory>{} : game->pak;
     return {};
   }
 
@@ -138,7 +139,7 @@ auto nall::main(Arguments arguments) -> void {
 
   Runner runner;
   ares::platform = &runner;
-  runner.game = mia::Medium::create(cd ? "Mega CD" : sg ? "SG-1000" : md ? "Mega Drive" : gg ? "Game Gear" : "Master System");
+  runner.game = mia::Medium::create(cd && !std::getenv("DISC") ? "Mega CD" : sg ? "SG-1000" : md ? "Mega Drive" : gg ? "Game Gear" : "Master System");
   if(!runner.game || runner.game->load(args[1]) != successful) { std::fprintf(stderr, "can't load the game\n"); std::exit(1); }
 
   //the first of NTSC-U, NTSC-J and PAL the game runs on, as ares's own frontend picks by default
@@ -160,6 +161,10 @@ auto nall::main(Arguments arguments) -> void {
   if(cd) {
     //the BIOS for the region, from BIOSDIR (bios_CD_U.bin, bios_CD_J.bin, bios_CD_E.bin), with ares's formatted backup RAM
     runner.disc = true;
+    if(auto path = std::getenv("DISC")) {
+      runner.compactDisc = mia::Medium::create("Mega CD");
+      if(!runner.compactDisc || runner.compactDisc->load(path) != successful) { std::fprintf(stderr, "can't load the disc\n"); std::exit(1); }
+    }
     runner.firmware = mia::System::create("Mega CD");
     string bios = {std::getenv("BIOSDIR") ? std::getenv("BIOSDIR") : ".", "/bios_CD_", region == "NTSC-J" ? "J" : region == "PAL" ? "E" : "U", ".bin"};
     if(!runner.firmware || runner.firmware->load(bios) != successful) { std::fprintf(stderr, "can't load %s\n", bios.data()); std::exit(1); }
@@ -175,7 +180,7 @@ auto nall::main(Arguments arguments) -> void {
   auto slot = root->find<ares::Node::Port>("Cartridge Slot");
   auto cartridge = slot->allocate();
   slot->connect();
-  if(!cd && (!cartridge || !cartridge->pak())) { std::fprintf(stderr, "the cartridge didn't connect\n"); std::exit(1); }
+  if((!cd || runner.compactDisc) && (!cartridge || !cartridge->pak())) { std::fprintf(stderr, "the cartridge didn't connect\n"); std::exit(1); }
   if(cd) {
     auto tray = root->find<ares::Node::Port>("Mega CD/Disc Tray");
     if(!tray) { std::fprintf(stderr, "no disc tray\n"); std::exit(1); }

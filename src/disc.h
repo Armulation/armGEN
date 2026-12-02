@@ -36,23 +36,31 @@ struct Disc {
 	struct DiscSession session;
 	u32 sectors;      // in the whole image, from the lead-in
 	u8* subchannel;   // 96 bytes for each
-	void* file;       // the CHD it is read from
-	// What the CHD's tracks are, for reading.
-	struct DiscChdTrack {
-		u8 number, type;  // type: 0 audio, 1 raw data, 2 MODE1 (2048 bytes a sector)
-		struct {
-			u8 number;
-			i32 lba, end, chdLba;
-		} indices[3];
-		u8 indexCount;
-	} chdTracks[100];
-	u32 chdTrackCount;
+	// Where the sectors are read from: a CHD, or the files a cue sheet names.
+	void* chd;
 	u32 hunkBytes;
 	u8* hunk;
 	i32 hunkNumber;
+	void* files[100];  // FILE*
+	u32 fileCount;
+	struct DiscFileTrack {
+		u8 number, type;  // type: 0 audio, 1 raw data, 2 MODE1 (2048 bytes a sector)
+		bool swap;        // audio kept high byte first (a CHD's)
+		i32 loop;         // a cue sheet's "REM LOOP": the sector of the track to go back to (-1: none given)
+		bool noLoop;      // a cue sheet's "REM NOLOOP"
+		struct {
+			u8 number;
+			i32 lba, end;
+			i32 chdLba;   // in the CHD, or -1
+			i32 file;     // which of the files, or -1
+			u64 offset;   // of the index's first sector in it
+		} indices[4];
+		u8 indexCount;
+	} tracks[100];
+	u32 trackCount;
 };
 
-// NULL if it can't be opened or isn't a disc ares would take. (Only CHD files so far.)
+// A .chd, or a .cue with the .bin or .wav files it names beside it. NULL if it can't be opened.
 struct Disc* discOpen(const char* path);
 void discClose(struct Disc* disc);
 // A sector's data as it is in ares's image: zeros where the disc has none.

@@ -245,7 +245,7 @@ struct MdSvp {
 
 struct Md {
 	u8 region;
-	bool megaCD;  // a Mega CD is attached (mcd.h), and no cartridge
+	bool megaCD;  // a Mega CD is attached (mcd.h), with or without a cartridge
 	double frequency;
 	struct Thread cpuThread, apuThread, opn2Thread, vdpThread, psgThread;
 	struct Thread padThread[2];  // a six-button pad keeps time
@@ -330,6 +330,8 @@ void mdSetPads(int first, int second);
 // A Mega CD with its BIOS (128 KiB) and the disc in it, which is closed when another game is loaded.
 struct Disc;
 bool mdLoadCd(const u8* bios, size_t size, struct Disc* disc, int region);
+// A cartridge that starts, with a Mega CD attached as well ("mode 1": the cartridge uses the CD unit).
+bool mdLoadCartCd(const u8* rom, size_t size, const char* name, const u8* bios, size_t biosSize, struct Disc* disc, int region);
 // A copy of the SVP chip's own ROM (2 KiB): games loaded from now on use it. NULL: none, and the chip
 // starts as that ROM is seen to leave it (svp.c).
 void mdSetSvpRom(const u8* rom);  // MD_PAD_*: the pads games loaded from now on find plugged in

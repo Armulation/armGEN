@@ -460,9 +460,13 @@ void mdBusRefreshEnd(u32 address) {
 }
 
 u16 mdBusAccessRead(unsigned upper, unsigned lower, u32 address, u16 data) {
-	if (md.megaCD && address <= 0x9fffff) {
+	if (md.megaCD && address <= 0x9fffff && !md.cart.rom) {
 		// With no cartridge the Mega CD answers below $400000, and nothing above.
 		return address <= 0x3fffff ? mcdReadExternal(upper, lower, address, data) : data;
+	}
+	if (md.megaCD && address >= 0x400000 && address <= 0x7fffff) {
+		// With a cartridge in, the Mega CD is at $400000.
+		return mcdReadExternal(upper, lower, address & 0x3fffff, data);
 	}
 	if (address <= 0x9fffff) {
 		return cartRead(upper, lower, address, data);
@@ -502,10 +506,14 @@ u16 mdBusAccessRead(unsigned upper, unsigned lower, u32 address, u16 data) {
 }
 
 void mdBusAccessWrite(unsigned upper, unsigned lower, u32 address, u16 data) {
-	if (md.megaCD && address <= 0x9fffff) {
+	if (md.megaCD && address <= 0x9fffff && !md.cart.rom) {
 		if (address <= 0x3fffff) {
 			mcdWriteExternal(upper, lower, address, data);
 		}
+		return;
+	}
+	if (md.megaCD && address >= 0x400000 && address <= 0x7fffff) {
+		mcdWriteExternal(upper, lower, address & 0x3fffff, data);
 		return;
 	}
 	if (address <= 0x9fffff) {
@@ -674,7 +682,8 @@ void mdPower(bool reset) {
 	// Each part's clock starts at its place in ares's scheduler: the cartridge's is first, then the timers
 	// of any six-button pads (made when they are plugged in, before the power is on).
 	md.threadCount = 0;
-	if (!md.megaCD) {
+	if (md.cart.rom) {
+		// A cartridge's place is made when it is plugged in, before anything else.
 		md.threads[md.threadCount++] = md.cart.board == MD_BOARD_SVP ? &md.cartThread : NULL;
 	}
 	for (int n = 0; n < 2; ++n) {
@@ -683,9 +692,11 @@ void mdPower(bool reset) {
 			md.threads[md.threadCount++] = &md.padThread[n];
 		}
 	}
-	if (md.megaCD) {
-		// With no cartridge plugged in, its place is made only now, and the Mega CD's after it.
+	if (!md.cart.rom) {
+		// With none plugged in, its place is made only now.
 		md.threads[md.threadCount++] = NULL;
+	}
+	if (md.megaCD) {
 		md.threads[md.threadCount++] = &mcd.thread;
 	}
 	md.threads[md.threadCount++] = &md.cpuThread;
@@ -997,13 +1008,13 @@ bool mdLoadCd(const u8* bios, size_t size, struct Disc* disc, int region) {
 		// As ares's mia: by which region's boot code the disc starts with; any, if it isn't one it knows.
 		region = MD_NTSC_U;
 		u8 sector[2352] = {0};
-		for (u32 t = 0; disc && t < disc->chdTrackCount; ++t) {
-			if (disc->chdTracks[t].type == 0) {
+		for (u32 t = 0; disc && t < disc->trackCount; ++t) {
+			if (disc->tracks[t].type == 0) {
 				continue;
 			}
-			for (u32 i = 0; i < disc->chdTracks[t].indexCount; ++i) {
-				if (disc->chdTracks[t].indices[i].number == 1) {
-					discRead(disc, disc->chdTracks[t].indices[i].lba, sector);
+			for (u32 i = 0; i < disc->tracks[t].indexCount; ++i) {
+				if (disc->tracks[t].indices[i].number == 1) {
+					discRead(disc, disc->tracks[t].indices[i].lba, sector);
 				}
 			}
 			break;
@@ -1029,6 +1040,17 @@ bool mdLoadCd(const u8* bios, size_t size, struct Disc* disc, int region) {
 	md.ports[0].device = (u8) padTypes[0];
 	md.ports[1].device = (u8) padTypes[1];
 	md.ports[0].select = md.ports[1].select = 1;
+	mdPower(false);
+	return true;
+}
+
+bool mdLoadCartCd(const u8* rom, size_t size, const char* name, const u8* bios, size_t biosSize, struct Disc* disc, int region) {
+	if (!mdLoad(rom, size, name, region)) {
+		discClose(disc);
+		return false;
+	}
+	md.megaCD = true;
+	mcdLoad(bios, biosSize, disc);
 	mdPower(false);
 	return true;
 }

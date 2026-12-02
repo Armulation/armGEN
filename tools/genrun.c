@@ -103,11 +103,14 @@ static void mcdCddSampleOut(double left, double right) {
 	++cddaSamples;
 }
 
-// cd: path is a disc, and BIOSDIR has bios_CD_U.bin, bios_CD_J.bin and bios_CD_E.bin.
+// cd: path is a disc, or a cartridge with DISC naming the disc that goes with it; BIOSDIR has
+// bios_CD_U.bin, bios_CD_J.bin and bios_CD_E.bin.
 static int megaDrive(const char* path, uint64_t count, bool cd) {
 	static u8 rom[64 << 20];
+	static u8 bios[1 << 20];
 	size_t size = 0;
-	if (!cd) {
+	bool const cart = !cd || getenv("DISC");
+	if (cart) {
 		FILE* file = fopen(path, "rb");
 		if (!file) {
 			fprintf(stderr, "can't open %s\n", path);
@@ -145,7 +148,8 @@ static int megaDrive(const char* path, uint64_t count, bool cd) {
 	}
 	const char* name = strrchr(path, '/') ? strrchr(path, '/') + 1 : path;
 	if (cd) {
-		struct Disc* disc = discOpen(path);
+		const char* discPath = cart ? getenv("DISC") : path;
+		struct Disc* disc = discOpen(discPath);
 		if (!disc) {
 			fprintf(stderr, "can't open the disc\n");
 			return 1;
@@ -154,7 +158,11 @@ static int megaDrive(const char* path, uint64_t count, bool cd) {
 		mcd.pcmSample = mcdPcmSample;
 		mcd.cddSample = mcdCddSampleOut;
 		static u8 none[2];
-		mdLoadCd(none, 0, disc, region);
+		if (cart) {
+			mdLoadCartCd(rom, size, name, none, 0, disc, region);
+		} else {
+			mdLoadCd(none, 0, disc, region);
+		}
 		region = md.region;
 		char biosPath[4096];
 		snprintf(biosPath, sizeof(biosPath), "%s/bios_CD_%c.bin", getenv("BIOSDIR") ? getenv("BIOSDIR") : ".", "JUE"[region]);
@@ -163,10 +171,14 @@ static int megaDrive(const char* path, uint64_t count, bool cd) {
 			fprintf(stderr, "can't open %s\n", biosPath);
 			return 1;
 		}
-		size = fread(rom, 1, sizeof(rom), file);
+		size_t const biosSize = fread(bios, 1, sizeof(bios), file);
 		fclose(file);
-		disc = discOpen(path);
-		mdLoadCd(rom, size, disc, region);
+		disc = discOpen(discPath);
+		if (cart) {
+			mdLoadCartCd(rom, size, name, bios, biosSize, disc, region);
+		} else {
+			mdLoadCd(bios, biosSize, disc, region);
+		}
 	} else if (!mdLoad(rom, size, name, region)) {
 		fprintf(stderr, "can't load the game\n");
 		return 1;
