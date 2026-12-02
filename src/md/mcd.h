@@ -12,8 +12,7 @@
 
 // Sega Mega CD, ares's (ares/md/mcd): the second 68000 with what it carries along as its clock moves on
 // (the CD drive and its controller, the graphics chip, the timer and the PCM chip).
-// UNFINISHED: the CD controller, the drive, the graphics chip and the PCM chip are here; the registers
-// and the processor itself are not, and nothing uses this yet.
+// (mcd.c has the chips, mcdcpu.c the processor, its registers and both buses.)
 
 struct McdIrq {
 	u8 enable, pending;
@@ -125,10 +124,44 @@ struct McdCdd {
 	u16 subcode[64];
 };
 
+#include <setjmp.h>
+
 struct Mcd {
 	struct M68000 m68k;
+	struct Thread thread;
+	// An instruction stopped part way is run again from its start when this processor is next run, as
+	// the Mega Drive's Z80 is (md/apu.c): the registers as they were, the bus events already done
+	// skipped (reads answered from the log), and the one it stopped in gone on with.
+	struct M68000 start;
+	bool running, resetAfter;
+	u32 done, at, stage;
+	u32 logged, logAt;
+	u16 log[128];
+	u8 choice;        // what this run of the processor is: see mcdcpu.c
+	jmp_buf yield;
+
+	u16 bios[65536];
 	u16 pram[262144];  // program RAM
 	u16 wram[131072];  // word RAM
+	u8 bram[8192];     // backup RAM
+	struct {
+		u16 divider, dma;
+		double pcm;
+	} counter;
+	struct {
+		u8 red, green;
+	} led;
+	struct {
+		struct McdIrq irq;
+	} external;
+	struct {
+		u8 cfm, cfs;
+		u16 command[8], status[8];
+	} communication;
+	struct {
+		struct McdIrq irq;
+		u8 frequency, counter;
+	} timer;
 	struct {
 		u8 run, request, halt;
 		u16 wramLatch;
@@ -178,7 +211,15 @@ void mcdCddInsert(void);
 void mcdCddPower(void);
 bool mcdDiscRead(i32 sector, u8 data[2352]);  // a sector as it is on the disc; false if there is no disc
 
-// Not written yet: the sub CPU's bus (the controller's DMA writes through it).
-void mcdWrite(unsigned upper, unsigned lower, u32 address, u16 data);
+// mcdcpu.c: the processor and its buses.
+void mcdWrite(unsigned upper, unsigned lower, u32 address, u16 data);  // its own bus, for the controller's DMA
+void mcdRun(void);                // until it is ahead of the main 68000
+void mcdPower(bool reset);
+void mcdLoad(const u8* bios, size_t size, struct Disc* disc);  // 128 KiB of BIOS; the disc may be NULL
+// The main 68000's side.
+u16 mcdReadExternal(unsigned upper, unsigned lower, u32 address, u16 data);
+void mcdWriteExternal(unsigned upper, unsigned lower, u32 address, u16 data);
+u16 mcdReadExternalIO(unsigned upper, unsigned lower, u32 address, u16 data);
+void mcdWriteExternalIO(unsigned upper, unsigned lower, u32 address, u16 data);
 
 #endif

@@ -5,6 +5,8 @@
  * Ported from ares (ISC); see LICENSES/ISC-ares.txt. */
 #include "md.h"
 
+#include "mcd.h"
+
 #include "../sha256.h"
 
 #include <stdio.h>
@@ -77,6 +79,9 @@ void mdCpuWait(u32 clocks) {
 			if (md.ports[n].device == MD_PAD_FIGHTING && md.padThread[n].clock < md.cpuThread.clock) {
 				padRun(n);
 			}
+		}
+		if (md.megaCD && mcd.thread.clock < md.cpuThread.clock) {
+			mcdRun();
 		}
 		if (md.psgThread.clock < md.cpuThread.clock) {
 			mdPsgRun();
@@ -346,7 +351,7 @@ static u16 cpuReadIO(unsigned upper, unsigned lower, u32 address, u16 data) {
 		u32 reg = address - 0xa10000;
 		if (reg == 0x00) {
 			low = (u8) ((low & ~0xe1) | md.cpu.io.version);  // 0: Model 1
-			low |= 1 << 5;                                   // no expansion unit
+			low |= !md.megaCD << 5;                          // 0: an expansion unit is connected
 			low |= (md.region == MD_PAL) << 6;
 			low |= (md.region != MD_NTSC_J) << 7;            // 0: domestic (Japan)
 		} else if (!(reg & 1) && reg <= 0x1e) {
@@ -455,6 +460,10 @@ void mdBusRefreshEnd(u32 address) {
 }
 
 u16 mdBusAccessRead(unsigned upper, unsigned lower, u32 address, u16 data) {
+	if (md.megaCD && address <= 0x9fffff) {
+		// With no cartridge the Mega CD answers below $400000, and nothing above.
+		return address <= 0x3fffff ? mcdReadExternal(upper, lower, address, data) : data;
+	}
 	if (address <= 0x9fffff) {
 		return cartRead(upper, lower, address, data);
 	}
@@ -473,6 +482,9 @@ u16 mdBusAccessRead(unsigned upper, unsigned lower, u32 address, u16 data) {
 		if (md.cart.board == MD_BOARD_SVP) {
 			data = mdSvpReadIO(address, data);
 		}
+		if (md.megaCD) {
+			data = mcdReadExternalIO(upper, lower, address, data);
+		}
 		return cpuReadIO(upper, lower, address, data);
 	}
 	if (address <= 0xdfffff) {
@@ -490,6 +502,12 @@ u16 mdBusAccessRead(unsigned upper, unsigned lower, u32 address, u16 data) {
 }
 
 void mdBusAccessWrite(unsigned upper, unsigned lower, u32 address, u16 data) {
+	if (md.megaCD && address <= 0x9fffff) {
+		if (address <= 0x3fffff) {
+			mcdWriteExternal(upper, lower, address, data);
+		}
+		return;
+	}
 	if (address <= 0x9fffff) {
 		cartWrite(upper, lower, address, data);
 		return;
@@ -507,6 +525,9 @@ void mdBusAccessWrite(unsigned upper, unsigned lower, u32 address, u16 data) {
 	}
 	if (address <= 0xbfffff) {
 		cartWriteIO(upper, lower, address, data);
+		if (md.megaCD) {
+			mcdWriteExternalIO(upper, lower, address, data);
+		}
 		cpuWriteIO(upper, lower, address, data);
 		return;
 	}
@@ -614,6 +635,9 @@ void mdRunFrame(void) {
 
 void mdPower(bool reset) {
 	cartPower();
+	if (md.megaCD) {
+		mcdPower(reset);
+	}
 	md.bus.acquired = 0;
 
 	m68kPower();
@@ -650,12 +674,19 @@ void mdPower(bool reset) {
 	// Each part's clock starts at its place in ares's scheduler: the cartridge's is first, then the timers
 	// of any six-button pads (made when they are plugged in, before the power is on).
 	md.threadCount = 0;
-	md.threads[md.threadCount++] = md.cart.board == MD_BOARD_SVP ? &md.cartThread : NULL;
+	if (!md.megaCD) {
+		md.threads[md.threadCount++] = md.cart.board == MD_BOARD_SVP ? &md.cartThread : NULL;
+	}
 	for (int n = 0; n < 2; ++n) {
 		if (md.ports[n].device == MD_PAD_FIGHTING) {
 			threadFrequency(&md.padThread[n], 1000000);
 			md.threads[md.threadCount++] = &md.padThread[n];
 		}
+	}
+	if (md.megaCD) {
+		// With no cartridge plugged in, its place is made only now, and the Mega CD's after it.
+		md.threads[md.threadCount++] = NULL;
+		md.threads[md.threadCount++] = &mcd.thread;
 	}
 	md.threads[md.threadCount++] = &md.cpuThread;
 	md.threads[md.threadCount++] = &md.apuThread;
@@ -943,7 +974,70 @@ bool mdLoad(const u8* rom, size_t size, const char* name, int region) {
 	return true;
 }
 
+static u32 crc32(const u8* data, size_t size) {
+	u32 crc = ~0u;
+	while (size--) {
+		crc ^= *data++;
+		for (int bit = 0; bit < 8; ++bit) {
+			crc = crc >> 1 ^ (crc & 1 ? 0xedb88320 : 0);
+		}
+	}
+	return ~crc;
+}
+
+bool mdLoadCd(const u8* bios, size_t size, struct Disc* disc, int region) {
+	void (*psgSample)(double) = md.psgSample;
+	void (*opn2Sample)(double, double) = md.opn2Sample;
+	void (*trace)(u32, u32) = md.trace;
+	mdUnload();
+	md.psgSample = psgSample;
+	md.opn2Sample = opn2Sample;
+	md.trace = trace;
+	if (region < 0) {
+		// As ares's mia: by which region's boot code the disc starts with; any, if it isn't one it knows.
+		region = MD_NTSC_U;
+		u8 sector[2352] = {0};
+		for (u32 t = 0; disc && t < disc->chdTrackCount; ++t) {
+			if (disc->chdTracks[t].type == 0) {
+				continue;
+			}
+			for (u32 i = 0; i < disc->chdTracks[t].indexCount; ++i) {
+				if (disc->chdTracks[t].indices[i].number == 1) {
+					discRead(disc, disc->chdTracks[t].indices[i].lba, sector);
+				}
+			}
+			break;
+		}
+		const u8* data = sector + 16;
+		if (!memcmp(data, "SEGA", 4) && (!memcmp(data + 4, "DISCSYSTEM  ", 12) || !memcmp(data + 4, "BOOTDISC    ", 12))) {
+			if (crc32(data + 0x200, 340) == 0x4571f623) {
+				region = MD_NTSC_J;
+			} else if (crc32(data + 0x200, 1390) == 0x6ffb4732) {
+				region = MD_PAL;
+			}
+		}
+	}
+	md.region = (u8) region;
+	md.megaCD = true;
+	md.frequency = md.region == MD_PAL ? 4433618.75 * 12.0 : 315.0 / 88.0 * 1000000.0 * 15.0;
+	md.cpu.minCyclesBetweenSyncs = 0;
+	mcdLoad(bios, size, disc);
+
+	md.rows = (md.region == MD_PAL ? 294 : 243) * 2;
+	md.canvas = calloc(MD_SCREEN_WIDTH * md.rows, sizeof(u32));
+	md.picture = calloc(MD_SCREEN_WIDTH * md.rows, sizeof(u32));
+	md.ports[0].device = (u8) padTypes[0];
+	md.ports[1].device = (u8) padTypes[1];
+	md.ports[0].select = md.ports[1].select = 1;
+	mdPower(false);
+	return true;
+}
+
 void mdUnload(void) {
+	if (md.megaCD) {
+		discClose(mcd.disc);
+		mcd.disc = NULL;
+	}
 	free(md.cart.rom);
 	free(md.cart.ram);
 	free(md.cart.m24c);

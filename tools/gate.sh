@@ -1,7 +1,7 @@
 #!/bin/bash
 # gate.sh list [frames]: each game of the list in ares (aresrun) and here (genrun), buttons pressed on
 # a schedule: every frame's picture and every sound chip's samples compared. A line of the list is
-# "ms|gg|md|sg <path to a game, or a .zip of one>". ARESRUN and GENRUN name the two programs,
+# "ms|gg|md|mcd|sg <path to a game, or a .zip of one>". ARESRUN and GENRUN name the two programs,
 # OUT where the work goes (default /tmp/armgen-gate), JOBS how many games run at once (default 4).
 # Zips are unpacked into OUT, never beside the game.
 here=$(cd "$(dirname "$0")" && pwd); frames=${2:-1800}; out=${OUT:-/tmp/armgen-gate}; mkdir -p "$out"
@@ -20,15 +20,15 @@ one() {
 	if [ "$r" = same ]; then
 		[ "$(head -1 "$w/a.out")" = "$(head -1 "$w/m.out")" ] || r="GAME $(head -1 "$w/a.out") / $(head -1 "$w/m.out")"
 		cmp -s "$w/a.f" "$w/m.f" || r="PICTURE from frame $(diff "$w/a.f" "$w/m.f" | sed -n 2p | cut -d' ' -f2)"
-		for chip in PSG YM2413 YM2612; do
+		for chip in PSG YM2413 YM2612 PCM CD-DA; do
 			[ -e "$w/a.$chip" ] || [ -e "$w/m.$chip" ] || continue
-			a=$(python3 "$here/audiocmp.py" "$w/a.$chip" "$w/m.$chip" $({ [ $system = gg ] && [ $chip = PSG ]; } || [ $chip = YM2612 ] && echo 2 || echo 1) 2>&1)
+			a=$(python3 "$here/audiocmp.py" "$w/a.$chip" "$w/m.$chip" $({ [ $system = gg ] && [ $chip = PSG ]; } || [ $chip = YM2612 ] || [ $chip = PCM ] || [ $chip = CD-DA ] && echo 2 || echo 1) 2>&1)
 			[ "$a" = same ] || r="$r, $chip $a"
 		done
 	fi
 	distinct=$(cut -d' ' -f2 "$w/m.f" 2>/dev/null | sort -u | wc -l)
 	echo "$system $(basename "$path" | cut -c1-60): $r ($(sed -n 's/^board=\([^ ]*\) region=\([^ ]*\).*/\1 \2/p' "$w/m.out"), $distinct pictures)"
-	rm -rf "$w/rom" "$w"/a.PSG "$w"/m.PSG "$w"/a.YM2413 "$w"/m.YM2413 "$w"/a.YM2612 "$w"/m.YM2612
+	rm -rf "$w/rom" "$w"/a.PSG "$w"/m.PSG "$w"/a.YM2413 "$w"/m.YM2413 "$w"/a.YM2612 "$w"/m.YM2612 "$w"/a.PCM "$w"/m.PCM "$w"/a.CD-DA "$w"/m.CD-DA
 }
 export -f one; export here frames out aresrun genrun
 grep -v '^#' "$1" | grep . | xargs -d '\n' -P "${JOBS:-4}" -I{} bash -c 'one "$1"' _ {} | tee "$out/result.txt"

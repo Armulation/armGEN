@@ -9,6 +9,7 @@
 // chip's samples as 16-bit, in <prefix>.<chip>), INPUT=1 (buttons pressed on a schedule), RAWOUT and
 // RAWFRAME (one frame's canvas), REGION (NTSC-U, NTSC-J or PAL instead of the game's first choice),
 // PPMOUT (the last frame as a picture)
+#include "../src/md/mcd.h"
 #include "../src/md/md.h"
 #include "../src/ms/ms.h"
 #include "../src/sg/sg.h"
@@ -86,15 +87,35 @@ static void mdTrace(u32 pc, u32 extra) {
 	}
 }
 
-static int megaDrive(const char* path, uint64_t count) {
-	FILE* file = fopen(path, "rb");
-	if (!file) {
-		fprintf(stderr, "can't open %s\n", path);
-		return 1;
-	}
+static FILE* pcmOut;
+static FILE* cddaOut;
+static uint64_t pcmSamples, cddaSamples;
+
+static void mcdPcmSample(double left, double right) {
+	sample(pcmOut, left);
+	sample(pcmOut, right);
+	++pcmSamples;
+}
+
+static void mcdCddSampleOut(double left, double right) {
+	sample(cddaOut, left);
+	sample(cddaOut, right);
+	++cddaSamples;
+}
+
+// cd: path is a disc, and BIOSDIR has bios_CD_U.bin, bios_CD_J.bin and bios_CD_E.bin.
+static int megaDrive(const char* path, uint64_t count, bool cd) {
 	static u8 rom[64 << 20];
-	size_t const size = fread(rom, 1, sizeof(rom), file);
-	fclose(file);
+	size_t size = 0;
+	if (!cd) {
+		FILE* file = fopen(path, "rb");
+		if (!file) {
+			fprintf(stderr, "can't open %s\n", path);
+			return 1;
+		}
+		size = fread(rom, 1, sizeof(rom), file);
+		fclose(file);
+	}
 	int region = -1;
 	if (getenv("REGION")) {
 		for (int n = 0; n < 3; ++n) {
@@ -123,7 +144,30 @@ static int megaDrive(const char* path, uint64_t count) {
 		md.trace = mdTrace;
 	}
 	const char* name = strrchr(path, '/') ? strrchr(path, '/') + 1 : path;
-	if (!mdLoad(rom, size, name, region)) {
+	if (cd) {
+		struct Disc* disc = discOpen(path);
+		if (!disc) {
+			fprintf(stderr, "can't open the disc\n");
+			return 1;
+		}
+		// The region first (as ares picks the BIOS by it), then the BIOS for it.
+		mcd.pcmSample = mcdPcmSample;
+		mcd.cddSample = mcdCddSampleOut;
+		static u8 none[2];
+		mdLoadCd(none, 0, disc, region);
+		region = md.region;
+		char biosPath[4096];
+		snprintf(biosPath, sizeof(biosPath), "%s/bios_CD_%c.bin", getenv("BIOSDIR") ? getenv("BIOSDIR") : ".", "JUE"[region]);
+		FILE* file = fopen(biosPath, "rb");
+		if (!file) {
+			fprintf(stderr, "can't open %s\n", biosPath);
+			return 1;
+		}
+		size = fread(rom, 1, sizeof(rom), file);
+		fclose(file);
+		disc = discOpen(path);
+		mdLoadCd(rom, size, disc, region);
+	} else if (!mdLoad(rom, size, name, region)) {
 		fprintf(stderr, "can't load the game\n");
 		return 1;
 	}
@@ -135,6 +179,12 @@ static int megaDrive(const char* path, uint64_t count) {
 		psgOut = fopen(out, "wb");
 		snprintf(out, sizeof(out), "%s.YM2612", getenv("AUDIOOUT"));
 		opnOut = fopen(out, "wb");
+		if (cd) {
+			snprintf(out, sizeof(out), "%s.PCM", getenv("AUDIOOUT"));
+			pcmOut = fopen(out, "wb");
+			snprintf(out, sizeof(out), "%s.CD-DA", getenv("AUDIOOUT"));
+			cddaOut = fopen(out, "wb");
+		}
 	}
 	bool const pressing = getenv("INPUT") != NULL;
 	size_t const pixels = (size_t) MD_SCREEN_WIDTH * md.rows;
@@ -181,8 +231,12 @@ static int megaDrive(const char* path, uint64_t count) {
 			fclose(out);
 		}
 	}
-	printf("frames=%llu video=%016llx audio=%016llx PSG=%llu YM2612=%llu\n", (unsigned long long) count, (unsigned long long) videoHash,
+	printf("frames=%llu video=%016llx audio=%016llx PSG=%llu YM2612=%llu", (unsigned long long) count, (unsigned long long) videoHash,
 	       (unsigned long long) audioHash, (unsigned long long) psgSamples, (unsigned long long) opnSamples);
+	if (cd) {
+		printf(" PCM=%llu CD-DA=%llu", (unsigned long long) pcmSamples, (unsigned long long) cddaSamples);
+	}
+	printf("\n");
 	return 0;
 }
 
@@ -256,14 +310,14 @@ static int sg1000(const char* path, uint64_t count) {
 
 int main(int argc, char** argv) {
 	if (argc != 4) {
-		fprintf(stderr, "usage: genrun ms|gg|md|sg game frames\n");
+		fprintf(stderr, "usage: genrun ms|gg|md|mcd|sg game frames\n");
 		return 2;
 	}
 	if (!strcmp(argv[1], "sg")) {
 		return sg1000(argv[2], strtoull(argv[3], NULL, 10));
 	}
-	if (!strcmp(argv[1], "md")) {
-		return megaDrive(argv[2], strtoull(argv[3], NULL, 10));
+	if (!strcmp(argv[1], "md") || !strcmp(argv[1], "mcd")) {
+		return megaDrive(argv[2], strtoull(argv[3], NULL, 10), argv[1][1] == 'c');
 	}
 	bool const gg = !strcmp(argv[1], "gg");
 	FILE* file = fopen(argv[2], "rb");

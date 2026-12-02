@@ -39,7 +39,7 @@ add_executable(ymref ymref.cpp)
 target_include_directories(ymref PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/ares)
 target_link_libraries(ymref PRIVATE ares ares::nall)
 CMAKE
-cmake -S . -B ../b -DCMAKE_BUILD_TYPE=Release -DARES_CORES="ms;md;sg" -DARES_ENABLE_CHD=OFF -DARES_ENABLE_LIBRASHADER=OFF > ../configure.log 2>&1
+cmake -S . -B ../b -DCMAKE_BUILD_TYPE=Release -DARES_CORES="ms;md;sg" -DARES_ENABLE_CHD=ON -DARES_ENABLE_LIBRASHADER=OFF > ../configure.log 2>&1
 cmake --build ../b --target aresrun z80ref ymref m68kref opnref -j"${JOBS:-4}"
 # mia wants a game database to exist. An empty one leaves every game to mia's own tables, as this core reads them.
 mkdir -p ../b/Database

@@ -8,9 +8,33 @@
 #include <math.h>
 #include <string.h>
 
-// Sega Mega CD: the CD controller, the graphics chip and the PCM chip (ares/md/mcd). UNFINISHED: see mcd.h.
+// Sega Mega CD: the CD controller, the drive, the graphics chip and the PCM chip (ares/md/mcd).
 
 struct Mcd mcd;
+
+// The interrupt sources share one "something is pending" flag, which is only ever set.
+static void irqSynchronize(void) {
+	mcd.irq.pending |= mcd.irq.reset.pending | mcd.gpu.irq.pending | mcd.external.irq.pending | mcd.timer.irq.pending |
+	                   mcd.cdd.irq.pending | mcd.cdc.irq.line.pending | mcd.irq.subcode.pending;
+}
+
+bool mcdIrqRaise(struct McdIrq* irq) {
+	if (irq->pending) {
+		return false;
+	}
+	irq->pending = irq->enable;
+	irqSynchronize();
+	return true;
+}
+
+bool mcdIrqLower(struct McdIrq* irq) {
+	if (!irq->pending) {
+		return false;
+	}
+	irq->pending = 0;
+	irqSynchronize();
+	return true;
+}
 
 // The CD controller, a Sanyo LC8951x: one that never meets a read error.
 
