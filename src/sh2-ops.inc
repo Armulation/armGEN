@@ -515,7 +515,7 @@ static inline void shROTR(u32 n) {
 static inline void shRTE(void) {
   if(inDelaySlot()) return illegalSlotInstruction();
   delaySlot(readLong(SP + 0) + 4);
-  srGet()  = readLong(SP + 4);
+  srSet(readLong(SP + 4));
   SP += 8;
 }
 

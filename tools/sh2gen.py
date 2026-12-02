@@ -16,7 +16,7 @@ for m in re.finditer(r'^auto SH2::(\w+)\((.*?)\) -> void \{(.*?)^\}', source, re
 	# address errors aren't raised (Accuracy::AddressErrors is off in ares's builds)
 	body = re.sub(r'if constexpr\(Accuracy::AddressErrors\) \{.*?\n  \}\n', '', body, flags=re.S)
 	body = body.replace('readByte<Bus::Internal>(', 'readByteInternal(')
-	body = re.sub(r'\bSR = (.*?);', r'srSet(\1);', body)
+	body = re.sub(r'\bSR\s*=(?!=)\s*(.*?);', r'srSet(\1);', body)
 	body = re.sub(r'\bSR\b(?!\.)', 'srGet()', body)
 	body = re.sub(r'sclamp<(\d+)>\(', r'sclamp(\1, ', body)
 	body = body.replace('(i12)d', 'i12(d)')
