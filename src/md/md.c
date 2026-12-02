@@ -686,10 +686,6 @@ static const struct MdGame {
 #include "games.inc"
 };
 
-static bool has(const char* text, char c) {
-	return strchr(text, c) != NULL;
-}
-
 static bool hashIs(const u8* data, size_t size, const char* hex) {
 	u8 digest[32];
 	sha256(data, size, digest);
@@ -708,26 +704,27 @@ static int identifyRegion(const u8* rom, size_t size, const char* name) {
 	if (!memcmp(&rom[0x180], "GM MK-1563 -00", 14) && size == 4 << 20) {
 		offset = 0x200000;  // Sonic & Knuckles with Sonic 3: Sonic 3's header
 	}
-	char region[17] = {0};
-	for (int n = 0; n < 16 && rom[0x1f0 + offset + n]; ++n) {
-		region[n] = (char) rom[0x1f0 + offset + n];
-	}
-	for (int n = (int) strlen(region) - 1; n >= 0 && region[n] == ' '; --n) {
-		region[n] = 0;
+	// The field as ares's mia takes it: all sixteen bytes whatever they are (nothing, if the first is
+	// zero), less the spaces at the end.
+	const char* region = (const char*) &rom[0x1f0 + offset];
+	size_t count = region[0] ? 16 : 0;
+	while (count && region[count - 1] == ' ') {
+		--count;
 	}
 	bool j = false, u = false, e = false;
-	if (!strcmp(region, "JAPAN")) {
+	// (Compared as C strings, so a zero ends it.)
+	if (count >= 5 && !memcmp(region, "JAPAN", 5) && (count == 5 || !region[5])) {
 		j = true;
 	}
-	if (!strcmp(region, "EUROPE")) {
+	if (count >= 6 && !memcmp(region, "EUROPE", 6) && (count == 6 || !region[6])) {
 		e = true;
 	}
 	if (!j && !u && !e) {
-		j = has(region, 'J') || has(region, 'K');
-		u = has(region, 'U');
-		e = has(region, 'E');
+		j = memchr(region, 'J', count) || memchr(region, 'K', count);
+		u = memchr(region, 'U', count) != NULL;
+		e = memchr(region, 'E', count) != NULL;
 	}
-	if (!j && !u && !e && strlen(region) == 1) {
+	if (!j && !u && !e && count == 1) {
 		int bits = region[0] >= '0' && region[0] <= '9' ? region[0] - '0' : region[0] >= 'A' && region[0] <= 'F' ? region[0] - 'A' + 10 : 0;
 		j = bits & 1;
 		u = bits & 4;
