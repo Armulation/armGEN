@@ -8,7 +8,7 @@ endif()
 add_compile_options(-Wall -Wextra)
 
 # The emulator: the chips the consoles share, then each console.
-add_library(armgen STATIC src/sha256.c src/sn76489.c src/ym2413.c src/ms/ms.c src/ms/vdp.c src/ms/cart.c)
+add_library(armgen STATIC src/sha256.c src/sn76489.c src/ym2413.c src/ym2612.c src/ms/ms.c src/ms/vdp.c src/ms/cart.c)
 target_include_directories(armgen PUBLIC src)
 target_link_libraries(armgen m)
 
@@ -21,3 +21,5 @@ add_executable(z80fuzz tests/z80fuzz.c)
 add_executable(m68kfuzz tests/m68kfuzz.c)
 add_executable(ymfuzz tests/ymfuzz.c src/ym2413.c)
 target_link_libraries(ymfuzz m)
+add_executable(opnfuzz tests/opnfuzz.c src/ym2612.c)
+target_link_libraries(opnfuzz m)
