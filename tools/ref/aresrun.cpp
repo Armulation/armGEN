@@ -139,7 +139,7 @@ auto nall::main(Arguments arguments) -> void {
 
   Runner runner;
   ares::platform = &runner;
-  runner.game = mia::Medium::create(cd && !std::getenv("DISC") ? "Mega CD" : sg ? "SG-1000" : md ? "Mega Drive" : gg ? "Game Gear" : "Master System");
+  runner.game = mia::Medium::create(cd && !(std::getenv("DISC") && *std::getenv("DISC")) ? "Mega CD" : sg ? "SG-1000" : md ? "Mega Drive" : gg ? "Game Gear" : "Master System");
   if(!runner.game || runner.game->load(args[1]) != successful) { std::fprintf(stderr, "can't load the game\n"); std::exit(1); }
 
   //the first of NTSC-U, NTSC-J and PAL the game runs on, as ares's own frontend picks by default
@@ -161,7 +161,7 @@ auto nall::main(Arguments arguments) -> void {
   if(cd) {
     //the BIOS for the region, from BIOSDIR (bios_CD_U.bin, bios_CD_J.bin, bios_CD_E.bin), with ares's formatted backup RAM
     runner.disc = true;
-    if(auto path = std::getenv("DISC")) {
+    if(auto path = std::getenv("DISC"); path && *path) {
       runner.compactDisc = mia::Medium::create("Mega CD");
       if(!runner.compactDisc || runner.compactDisc->load(path) != successful) { std::fprintf(stderr, "can't load the disc\n"); std::exit(1); }
     }

@@ -109,7 +109,7 @@ static int megaDrive(const char* path, uint64_t count, bool cd) {
 	static u8 rom[64 << 20];
 	static u8 bios[1 << 20];
 	size_t size = 0;
-	bool const cart = !cd || getenv("DISC");
+	bool const cart = !cd || (getenv("DISC") && getenv("DISC")[0]);
 	if (cart) {
 		FILE* file = fopen(path, "rb");
 		if (!file) {

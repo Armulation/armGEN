@@ -10,11 +10,15 @@ one() {
 	local system=${1%% *} path=${1#* } n w game r a
 	n=$(basename "$path" | tr -cd 'A-Za-z0-9' | cut -c1-40)-$(echo "$path" | md5sum | cut -c1-6); w=$out/$n; mkdir -p "$w/rom"
 	case $path in
-	*.zip) unzip -o -q "$path" -d "$w/rom"; game=$(find "$w/rom" -type f \( -iname '*.sms' -o -iname '*.gg' -o -iname '*.sg' -o -iname '*.sc' -o -iname '*.md' -o -iname '*.gen' -o -iname '*.bin' \) | head -1);;
+	*.zip) unzip -o -q "$path" -d "$w/rom"; game=$(find "$w/rom" -type f \( -iname '*.sms' -o -iname '*.gg' -o -iname '*.sg' -o -iname '*.sc' -o -iname '*.md' -o -iname '*.gen' -o -iname '*.bin' \) | sort | head -1); [ $system = mcd ] && game=$(find "$w/rom" -type f \( -iname '*.md' -o -iname '*.gen' \) | head -1);;
 	*) game=$path;;
 	esac
-	(cd "$w" && INPUT=1 FRAMELOG=$w/a.f AUDIOOUT=$w/a timeout 900 "$aresrun" $system "$game" $frames > "$w/a.out" 2>&1)
-	(cd "$w" && INPUT=1 FRAMELOG=$w/m.f AUDIOOUT=$w/m timeout 900 "$genrun" $system "$game" $frames > "$w/m.out" 2>&1)
+	# A cartridge that comes with a disc (MSU-MD, "Mode 1 CD"): the disc in the form ares reads.
+	local disc=; if [ $system = mcd ] && cue=$(find "$w/rom" -type f -iname '*.cue' | head -1) && [ -n "$cue" ] && [ "$game" != "${game%.md}" ]; then
+		python3 "$here/cuesplit.py" "$cue" "$w/rom/split"; disc=$w/rom/split/disc.cue
+	fi
+	(cd "$w" && DISC=$disc INPUT=1 FRAMELOG=$w/a.f AUDIOOUT=$w/a timeout 900 "$aresrun" $system "$game" $frames > "$w/a.out" 2>&1)
+	(cd "$w" && DISC=$disc INPUT=1 FRAMELOG=$w/m.f AUDIOOUT=$w/m timeout 900 "$genrun" $system "$game" $frames > "$w/m.out" 2>&1)
 	r=same
 	[ -s "$w/a.f" ] && [ "$(wc -l < "$w/a.f")" = "$frames" ] || r="NO REFERENCE"
 	if [ "$r" = same ]; then
