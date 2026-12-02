@@ -41,11 +41,19 @@ void mcdCdcDecode(i32 sector) {
 	if (!cdc.decoder.enable || !mcdDiscRead(sector, data)) {
 		return;
 	}
-	// The time of the sector, counted from two seconds before the first.
-	u32 time = (u32) (sector + 150);
-	cdc.header.minute = bcd(time / 75 / 60);
-	cdc.header.second = bcd(time / 75 % 60);
-	cdc.header.frame = bcd(time % 75);
+	// The time of the sector, counted from two seconds before the first (a time before that counts
+	// back from a hundred minutes; one out of range is 0:0 and frame 255, as an empty MSF of ares is).
+	i32 time = sector + 150;
+	if (time < 0) {
+		time += 100 * 60 * 75;
+	}
+	u32 minute = 0, second = 0, frame = 0xff;
+	if (time >= 0 && time < 100 * 60 * 75) {
+		minute = (u32) time / (75 * 60) % 100, second = (u32) time / 75 % 60, frame = (u32) time % 75;
+	}
+	cdc.header.minute = bcd(minute);
+	cdc.header.second = bcd(second);
+	cdc.header.frame = bcd(frame);
 	cdc.header.mode = 0x01;
 
 	cdc.decoder.valid = 1;
