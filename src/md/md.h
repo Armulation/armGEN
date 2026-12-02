@@ -218,15 +218,39 @@ struct MdCart {
 	} realtec;
 };
 
-enum { MD_BOARD_STANDARD, MD_BOARD_JCART, MD_BOARD_REALTEC };
+enum { MD_BOARD_STANDARD, MD_BOARD_JCART, MD_BOARD_REALTEC, MD_BOARD_SVP };
+
+// The SVP cartridge's SSP1601 and what goes with it (svp.c).
+struct MdSvp {
+	u8 stage, irqBit;
+	u16 op, value;
+	u16 RAM[512];
+	u16 FRAME[6];
+	u16 X, Y;
+	u32 A;
+	u16 ST, STACK, PC;
+	u32 P;
+	u8 R[8];
+	u8 IRQ;
+	u16 srom[1024];   // its own ROM
+	u16 iram[1024];
+	u16 dram[65536];  // shared with the 68000
+	u16 PM0, PM1, PM2, XST, PM4, PM5;
+	u32 PMC;
+	u32 PMAC[2][6];
+	u32 STATUS;
+	u16 WRAM;
+};
 
 struct Md {
 	u8 region;
 	double frequency;
 	struct Thread cpuThread, apuThread, opn2Thread, vdpThread, psgThread;
 	struct Thread padThread[2];  // a six-button pad keeps time
-	// Every part that keeps time, in the order ares's scheduler has them after the cartridge (which is 0).
-	struct Thread* threads[7];
+	struct Thread cartThread;    // and so does an SVP cartridge
+	// Every part that keeps time, in the order ares's scheduler has them: its place there is where its
+	// clock starts. The first is the cartridge, which is left out (NULL) unless it does something.
+	struct Thread* threads[8];
 	u32 threadCount;
 	u8 active;
 	struct {
@@ -274,6 +298,7 @@ struct Md {
 	struct MdVdp vdp;
 	struct MdPort ports[3];
 	struct MdCart cart;
+	struct MdSvp svp;
 
 	// The picture: 1495 dots a line, as ares's screen has them (each a colour's index: see mdColor).
 	u32 rows;
@@ -299,7 +324,9 @@ extern struct Md md;
 
 // md.c
 bool mdLoad(const u8* rom, size_t size, const char* name, int region);  // region: MD_* or -1 to pick
-void mdSetPads(int first, int second);  // MD_PAD_*: the pads games loaded from now on find plugged in
+void mdSetPads(int first, int second);
+// The SVP chip's own ROM (2 KiB), which Virtua Racing needs: games loaded from now on find it. NULL: none.
+void mdSetSvpRom(const u8* rom);  // MD_PAD_*: the pads games loaded from now on find plugged in
 void mdUnload(void);
 void mdPower(bool reset);
 // Runs to the end of the instruction a frame ended in (or returns at once with a frame that ended in
@@ -329,6 +356,15 @@ static inline bool mdCpuLower(unsigned interrupt) {
 	md.cpu.state.interruptPending &= ~(1u << interrupt);
 	return true;
 }
+
+// svp.c
+void mdSvpRun(void);
+void mdSvpPower(void);
+u16 mdSvpRead(u32 address, u16 data);
+void mdSvpWrite(unsigned upper, unsigned lower, u32 address, u16 data);
+u16 mdSvpReadIO(u32 address, u16 data);
+void mdSvpWriteIO(u32 address, u16 data);
+void mdSvpHblank(bool line);
 
 // apu.c
 void mdApuRun(void);

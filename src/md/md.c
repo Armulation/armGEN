@@ -62,6 +62,9 @@ void mdCpuWait(u32 clocks) {
 	if (md.apuThread.clock < md.cpuThread.clock) {
 		mdApuRun();
 	}
+	if (md.cart.board == MD_BOARD_SVP && md.cartThread.clock < md.cpuThread.clock) {
+		mdSvpRun();
+	}
 	if (md.opn2Thread.clock < md.cpuThread.clock) {
 		opn2Run();
 	}
@@ -113,6 +116,9 @@ static u16 cartRead(unsigned upper, unsigned lower, u32 address, u16 data) {
 	if (c->board == MD_BOARD_REALTEC) {
 		return realtecRead(address, data);
 	}
+	if (c->board == MD_BOARD_SVP) {
+		return mdSvpRead(address, data);
+	}
 	if (c->board == MD_BOARD_JCART && address >= 0x380000) {
 		// The J-Cart's two ports, with nothing plugged in.
 		data = (u16) ((data & 0x8080) | 0x3f3f | c->jcartSelect << 6);
@@ -153,6 +159,10 @@ static void cartWrite(unsigned upper, unsigned lower, u32 address, u16 data) {
 	struct MdCart* c = &md.cart;
 	if (c->board == MD_BOARD_REALTEC) {
 		realtecWrite(upper, address, data);
+		return;
+	}
+	if (c->board == MD_BOARD_SVP) {
+		mdSvpWrite(upper, lower, address, data);
 		return;
 	}
 	if (c->board == MD_BOARD_JCART && address >= 0x380000) {
@@ -203,6 +213,10 @@ static void cartWrite(unsigned upper, unsigned lower, u32 address, u16 data) {
 static void cartWriteIO(unsigned upper, unsigned lower, u32 address, u16 data) {
 	(void) upper;
 	struct MdCart* c = &md.cart;
+	if (c->board == MD_BOARD_SVP) {
+		mdSvpWriteIO(address, data);
+		return;
+	}
 	if (c->board == MD_BOARD_REALTEC || !lower) {
 		return;
 	}
@@ -221,6 +235,10 @@ static void cartPower(void) {
 		memset(&c->realtec, 0, sizeof(c->realtec));
 		return;
 	}
+	if (c->board == MD_BOARD_SVP) {
+		mdSvpPower();
+		return;
+	}
 	for (u32 index = 0; index < 8; ++index) {
 		c->romBank[index] = c->romSize * 2 > index << 19 ? (u8) index : 0x7f;
 	}
@@ -232,7 +250,9 @@ static void cartPower(void) {
 }
 
 void mdCartHblank(bool line) {
-	(void) line;
+	if (md.cart.board == MD_BOARD_SVP) {
+		mdSvpHblank(line);
+	}
 }
 
 void mdCartVblank(bool line) {
@@ -450,6 +470,9 @@ u16 mdBusAccessRead(unsigned upper, unsigned lower, u32 address, u16 data) {
 		return (u16) (byte << 8 | byte);
 	}
 	if (address <= 0xbfffff) {
+		if (md.cart.board == MD_BOARD_SVP) {
+			data = mdSvpReadIO(address, data);
+		}
 		return cpuReadIO(upper, lower, address, data);
 	}
 	if (address <= 0xdfffff) {
@@ -627,6 +650,7 @@ void mdPower(bool reset) {
 	// Each part's clock starts at its place in ares's scheduler: the cartridge's is first, then the timers
 	// of any six-button pads (made when they are plugged in, before the power is on).
 	md.threadCount = 0;
+	md.threads[md.threadCount++] = md.cart.board == MD_BOARD_SVP ? &md.cartThread : NULL;
 	for (int n = 0; n < 2; ++n) {
 		if (md.ports[n].device == MD_PAD_FIGHTING) {
 			threadFrequency(&md.padThread[n], 1000000);
@@ -639,7 +663,9 @@ void mdPower(bool reset) {
 	md.threads[md.threadCount++] = &md.vdpThread;
 	md.threads[md.threadCount++] = &md.psgThread;
 	for (u32 n = 0; n < md.threadCount; ++n) {
-		md.threads[n]->clock = n + 1;
+		if (md.threads[n]) {
+			md.threads[n]->clock = n;
+		}
 	}
 	md.active = MD_ACTIVE_CPU;
 }
@@ -717,6 +743,17 @@ static int identifyRegion(const u8* rom, size_t size, const char* name) {
 	}
 	// As ares's frontend picks by default.
 	return u ? MD_NTSC_U : j ? MD_NTSC_J : MD_PAL;
+}
+
+static u8 svpRomBytes[2048];
+static const u8* svpRom;
+
+void mdSetSvpRom(const u8* rom) {
+	svpRom = NULL;
+	if (rom) {
+		memcpy(svpRomBytes, rom, sizeof(svpRomBytes));
+		svpRom = svpRomBytes;
+	}
 }
 
 // The save memory and the board; a few games' ROMs are rearranged as their cartridges have them
@@ -800,6 +837,27 @@ static void identifyStorage(u8* rom, size_t* length) {
 	*length = size;
 
 	c->board = game && game->realtec ? MD_BOARD_REALTEC : game && game->jcart ? MD_BOARD_JCART : MD_BOARD_STANDARD;
+	// Virtua Racing, by the name in its header (control characters as spaces, runs of spaces as one).
+	char title[49] = {0};
+	int titleLength = 0;
+	for (int n = 0; n < 48; ++n) {
+		char ch = rom[0x150 + n] < 0x20 || rom[0x150 + n] > 0x7e ? ' ' : (char) rom[0x150 + n];
+		if (ch == ' ' && (titleLength == 0 || title[titleLength - 1] == ' ')) {
+			continue;
+		}
+		title[titleLength++] = ch;
+	}
+	while (titleLength && title[titleLength - 1] == ' ') {
+		--titleLength;
+	}
+	title[titleLength] = 0;
+	if (!strcmp(title, "Virtua Racing") && svpRom) {
+		c->board = MD_BOARD_SVP;
+		for (int n = 0; n < 1024; ++n) {
+			md.svp.srom[n] = (u16) (svpRom[n * 2] << 8 | svpRom[n * 2 + 1]);
+		}
+		return;
+	}
 	if (c->board == MD_BOARD_REALTEC) {
 		return;
 	}
@@ -824,6 +882,7 @@ static void identifyStorage(u8* rom, size_t* length) {
 }
 
 static int padTypes[2] = {MD_PAD_CONTROL, MD_PAD_CONTROL};
+
 
 void mdSetPads(int first, int second) {
 	padTypes[0] = first;

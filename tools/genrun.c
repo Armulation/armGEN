@@ -103,6 +103,17 @@ static int megaDrive(const char* path, uint64_t count) {
 	}
 	md.psgSample = mdPsgSample;
 	md.opn2Sample = mdOpn2Sample;
+	// SVPROM=file: the SVP chip's own ROM, for Virtua Racing.
+	if (getenv("SVPROM")) {
+		FILE* svp = fopen(getenv("SVPROM"), "rb");
+		static u8 bytes[2048];
+		if (svp && fread(bytes, 1, sizeof(bytes), svp) == sizeof(bytes)) {
+			mdSetSvpRom(bytes);
+		}
+		if (svp) {
+			fclose(svp);
+		}
+	}
 	// PAD=6: six-button pads.
 	bool const six = getenv("PAD") && !strcmp(getenv("PAD"), "6");
 	mdSetPads(six ? MD_PAD_FIGHTING : MD_PAD_CONTROL, six ? MD_PAD_FIGHTING : MD_PAD_CONTROL);
