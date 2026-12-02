@@ -1,0 +1,165 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+
+// aresrun system game frames: ares with no frontend, saying what came out in the same form as
+// tools/genrun.c, for the two to be compared. system: ms or gg.
+// env: FRAMELOG (a line per frame: its number and the picture's hash), AUDIOOUT (prefix: each sound
+// chip's samples as 16-bit, in <prefix>.<chip>), INPUT=1 (buttons pressed on a schedule), RAWOUT and
+// RAWFRAME (one frame's canvas), REGION (NTSC-U, NTSC-J or PAL instead of the game's first choice)
+#include <ares/ares.hpp>
+#include <mia/mia.hpp>
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <cstdlib>
+#include <map>
+#include <thread>
+
+namespace ares::MasterSystem {
+auto load(Node::System&, string) -> bool;
+}
+
+// The frame the controls are those of: moved on at the CPU's next instruction after a frame ends
+// (tools/ref/build.sh puts the call in ares's CPU), where armGEN's frames end.
+uint64_t aresrunInputFrame = 0, aresrunFrames = 0;
+extern "C" void aresrunInstruction() { aresrunInputFrame = aresrunFrames; }
+
+static uint64_t fnv(uint64_t hash, const void* data, size_t size) {
+  auto bytes = static_cast<const unsigned char*>(data);
+  while(size--) { hash ^= *bytes++; hash *= 1099511628211ull; }
+  return hash;
+}
+
+struct Runner : ares::Platform {
+  std::shared_ptr<mia::Pak> game;
+  std::shared_ptr<vfs::directory> system = std::make_shared<vfs::directory>();
+  FILE* frameLog = nullptr;
+  std::map<std::string, FILE*> audioOut;
+  std::map<std::string, uint64_t> samples;
+  uint64_t audioHash = 14695981039346656037ull, lastHash = 0;
+  std::atomic<uint64_t> shown = 0;
+  bool pressing = false;
+  unsigned width = 284, rows = 243;
+
+  auto pak(ares::Node::Object node) -> std::shared_ptr<vfs::directory> override {
+    if(node->name() == "Master System" || node->name() == "Game Gear") return system;
+    if(node->name().endsWith("Cartridge")) return game->pak;
+    return {};
+  }
+
+  auto event(ares::Event event) -> void override {
+  }
+
+  //called once for every frame in order, before the screen clears the canvas it was drawn on
+  auto video(ares::Node::Video::Screen screen, const u32*, u32, u32, u32) -> void override {
+    auto pixels = screen->pixels(1);
+    lastHash = fnv(14695981039346656037ull, pixels.data(), width * rows * sizeof(u32));
+    uint64_t frame = shown + 1;
+    if(frameLog) std::fprintf(frameLog, "%llu %016llx\n", (unsigned long long)frame, (unsigned long long)lastHash);
+    if(auto path = std::getenv("RAWOUT"); path && frame == std::strtoull(std::getenv("RAWFRAME"), nullptr, 10)) {
+      if(FILE* out = std::fopen(path, "wb")) { std::fwrite(pixels.data(), sizeof(u32), width * rows, out); std::fclose(out); }
+    }
+    shown = frame;
+  }
+
+  auto audio(ares::Node::Audio::Stream stream) -> void override {
+    double data[8];
+    std::string name = stream->name().data();
+    while(stream->pending()) {
+      u32 channels = stream->read(data);
+      for(u32 c = 0; c < channels; c++) {
+        int16_t sample = (int16_t)std::lrint(std::fmax(-32768.0, std::fmin(32767.0, data[c] * 32768.0)));
+        audioHash = fnv(audioHash, &sample, sizeof(sample));
+        if(auto it = audioOut.find(name); it != audioOut.end()) std::fwrite(&sample, sizeof(sample), 1, it->second);
+      }
+      samples[name]++;
+    }
+  }
+
+  //Start (Pause on a Master System), 1, Right, 2 and Down in turn, every four seconds
+  auto held(const string& name) -> bool {
+    if(!pressing) return false;
+    unsigned phase = aresrunInputFrame % 240;
+    if(phase >=  60 && phase <  66) return name == "Start" || name == "Pause";
+    if(phase >= 120 && phase < 126) return name == "1";
+    if(phase >= 150 && phase < 170) return name == "Right";
+    if(phase >= 180 && phase < 186) return name == "2";
+    if(phase >= 200 && phase < 220) return name == "Down";
+    return false;
+  }
+
+  auto input(ares::Node::Input::Input node) -> void override {
+    auto button = node->cast<ares::Node::Input::Button>();
+    if(!button) return;
+    //the console's own controls, and the first controller
+    bool first = true;
+    if(auto pad = node->parent().lock()) {
+      if(auto port = pad->parent().lock()) first = port->name() != "Controller Port 2";
+    }
+    button->setValue(first && held(node->name()));
+  }
+};
+
+#include <nall/main.hpp>
+auto nall::main(Arguments arguments) -> void {
+  std::vector<string> args;
+  for(auto& argument : arguments) args.push_back(argument);
+  if(args.size() != 3) { std::fprintf(stderr, "usage: aresrun ms|gg game frames\n"); std::exit(2); }
+  bool gg = args[0] == "gg";
+
+  Runner runner;
+  ares::platform = &runner;
+  runner.game = mia::Medium::create(gg ? "Game Gear" : "Master System");
+  if(!runner.game || runner.game->load(args[1]) != successful) { std::fprintf(stderr, "can't load the game\n"); std::exit(1); }
+
+  //the first of NTSC-U, NTSC-J and PAL the game runs on, as ares's own frontend picks by default
+  string regions = runner.game->pak->attribute("region");
+  string region;
+  for(auto prefer : {"NTSC-U", "NTSC-J", "PAL"}) {
+    if(!region) for(auto& have : nall::split_and_strip(regions, ",")) if(have == prefer) region = prefer;
+  }
+  if(auto forced = std::getenv("REGION")) region = forced;
+  std::printf("board=%s region=%s (of %s) ms=%s\n", runner.game->pak->attribute("board").data(), region.data(), regions.data(),
+    runner.game->pak->attribute("ms").data());
+  runner.rows = region == "PAL" ? 288 : 243;
+
+  ares::Node::System root;
+  if(!ares::MasterSystem::load(root, {gg ? "[Sega] Game Gear (" : "[Sega] Master System (", region, ")"})) std::exit(1);
+  auto slot = root->find<ares::Node::Port>("Cartridge Slot");
+  auto cartridge = slot->allocate();
+  slot->connect();
+  if(!cartridge || !cartridge->pak()) { std::fprintf(stderr, "the cartridge didn't connect\n"); std::exit(1); }
+  for(const char* name : {"Controller Port 1", "Controller Port 2"}) {
+    if(auto port = root->find<ares::Node::Port>(name)) { port->allocate("Gamepad"); port->connect(); }
+  }
+  //no filters and no resampling: the samples come out as the chips made them
+  for(auto& stream : root->find<ares::Node::Audio::Stream>()) {
+    stream->resetFilters();
+    stream->setResamplerFrequency(stream->frequency());
+    if(auto prefix = std::getenv("AUDIOOUT")) {
+      std::string name = stream->name().data();
+      runner.audioOut[name] = std::fopen((std::string(prefix) + "." + name).c_str(), "wb");
+    }
+  }
+  if(auto path = std::getenv("FRAMELOG")) runner.frameLog = std::fopen(path, "w");
+  runner.pressing = std::getenv("INPUT") != nullptr;
+
+  root->power();
+  uint64_t count = std::strtoull(args[2], nullptr, 10);
+  while(aresrunFrames < count) {
+    root->run();
+    aresrunFrames++;
+  }
+  while(runner.shown < count) std::this_thread::yield();
+
+  std::printf("frames=%llu video=%016llx audio=%016llx", (unsigned long long)aresrunFrames, (unsigned long long)runner.lastHash,
+    (unsigned long long)runner.audioHash);
+  for(auto& [name, count] : runner.samples) std::printf(" %s=%llu", name.c_str(), (unsigned long long)count);
+  std::printf("\n");
+  if(runner.frameLog) std::fclose(runner.frameLog);
+  for(auto& [name, file] : runner.audioOut) std::fclose(file);
+  std::fflush(stdout);
+  std::quick_exit(0);
+}

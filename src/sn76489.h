@@ -1,0 +1,36 @@
+/* Copyright (c) 2004-2025 ares team, Near et al
+ * Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ * Ported from ares (ISC); see LICENSES/ISC-ares.txt. */
+#ifndef ARMGEN_SN76489_H
+#define ARMGEN_SN76489_H
+
+#include "common.h"
+
+// Texas Instruments SN76489: three tones and a noise channel.
+
+struct Sn76489 {
+	struct Sn76489Tone {
+		u8 volume;
+		u16 counter, pitch;
+		u8 output;
+	} tone[3];
+	struct Sn76489Noise {
+		u8 volume;
+		u16 counter, pitch;
+		u8 enable, rate;
+		u16 lfsr;
+		u8 flip, output;
+	} noise;
+	struct {
+		u8 type, channel;
+	} latch;
+};
+
+void sn76489Power(struct Sn76489* s);
+void sn76489Write(struct Sn76489* s, u8 data);
+// One step of the chip: each channel's volume (0 loudest, 15 silent) as it sounds now.
+void sn76489Clock(struct Sn76489* s, u8 output[4]);
+
+#endif
