@@ -5,8 +5,12 @@
  * Ported from ares (ISC); see LICENSES/ISC-ares.txt. */
 #include "md.h"
 
+#include "../sha256.h"
+
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 // Sega Mega Drive: the system, its bus, the 68000, the cartridge and the pads (ares/md).
 
@@ -60,11 +64,42 @@ void mdCpuWait(u32 clocks) {
 	}
 }
 
-// The cartridge (ares's Standard board; no EEPROM yet).
+// The cartridge: ares's Standard board (save RAM or a serial EEPROM, and the Sega mapper's banks), the
+// J-Cart on top of it, and Realtec's.
+
+static u16 realtecRead(u32 address, u16 data) {
+	const struct MdCart* c = &md.cart;
+	if (c->realtec.enable) {
+		address = (address & ((0x20000u << c->realtec.size) - 1)) + c->realtec.bank * (0x20000u << c->realtec.size);
+	} else {
+		address = (address & 0x1fff) + 0x7e000;
+	}
+	return address >> 1 < c->romSize ? c->rom[address >> 1 & c->romMask] : data;
+}
+
+static void realtecWrite(unsigned upper, u32 address, u16 data) {
+	struct MdCart* c = &md.cart;
+	if (address == 0x400000 && upper) {
+		c->realtec.bank = (u8) ((c->realtec.bank & 3) | BITS(data, 9, 10) << 2);
+		c->realtec.enable = BIT(data, 8);
+	}
+	if (address == 0x402000 && upper) {
+		c->realtec.size = BITS(data, 9, 10);
+	}
+	if (address == 0x404000 && upper) {
+		c->realtec.bank = (u8) ((c->realtec.bank & 12) | BITS(data, 9, 10));
+	}
+}
 
 static u16 cartRead(unsigned upper, unsigned lower, u32 address, u16 data) {
-	(void) upper, (void) lower;
 	const struct MdCart* c = &md.cart;
+	if (c->board == MD_BOARD_REALTEC) {
+		return realtecRead(address, data);
+	}
+	if (c->board == MD_BOARD_JCART && address >= 0x380000) {
+		// The J-Cart's two ports, with nothing plugged in.
+		data = (u16) ((data & 0x8080) | 0x3f3f | c->jcartSelect << 6);
+	}
 	if (address >= 0x400000) {
 		if (address >= c->romSize * 2) {
 			return data;
@@ -80,6 +115,12 @@ static u16 cartRead(unsigned upper, unsigned lower, u32 address, u16 data) {
 			}
 			return (u16) (c->ram[at] * 0x0101);
 		}
+		if (c->m24c && (c->eepromEnable || bank > 0x3f)) {
+			if ((upper && c->rsda >> 3 == 1) || (lower && c->rsda >> 3 == 0)) {
+				data = (u16) ((data & ~(1u << c->rsda)) | (u32) m24cRead(c->m24c) << c->rsda);
+			}
+			return data;
+		}
 	}
 	if (bank > 0x3f) {
 		return data;
@@ -93,6 +134,13 @@ static u16 cartRead(unsigned upper, unsigned lower, u32 address, u16 data) {
 
 static void cartWrite(unsigned upper, unsigned lower, u32 address, u16 data) {
 	struct MdCart* c = &md.cart;
+	if (c->board == MD_BOARD_REALTEC) {
+		realtecWrite(upper, address, data);
+		return;
+	}
+	if (c->board == MD_BOARD_JCART && address >= 0x380000) {
+		c->jcartSelect = BIT(data, 0);
+	}
 	if (address >= c->sramAddr && address < c->sramAddr + c->sramSize) {
 		if (c->ramMode && c->ramWritable) {
 			u32 at = address >> 1 & c->ramMask;
@@ -110,6 +158,27 @@ static void cartWrite(unsigned upper, unsigned lower, u32 address, u16 data) {
 			} else if (lower) {
 				c->ram[at] = (u8) data;
 			}
+			return;
+		}
+		if (c->m24c) {
+			// The 32-megabit Acclaim mappers switch the EEPROM in with a word.
+			if (c->wscl == 8 && upper && lower) {
+				c->eepromEnable = !BIT(data, 0);
+				return;
+			}
+			if (upper && c->wscl >> 3 == 1) {
+				m24cSet(&c->m24c->clock, BIT(data, c->wscl));
+			}
+			if (upper && c->wsda >> 3 == 1) {
+				m24cSet(&c->m24c->data, BIT(data, c->wsda));
+			}
+			if (lower && c->wscl >> 3 == 0) {
+				m24cSet(&c->m24c->clock, BIT(data, c->wscl));
+			}
+			if (lower && c->wsda >> 3 == 0) {
+				m24cSet(&c->m24c->data, BIT(data, c->wsda));
+			}
+			m24cWrite(c->m24c);
 		}
 	}
 }
@@ -117,7 +186,7 @@ static void cartWrite(unsigned upper, unsigned lower, u32 address, u16 data) {
 static void cartWriteIO(unsigned upper, unsigned lower, u32 address, u16 data) {
 	(void) upper;
 	struct MdCart* c = &md.cart;
-	if (!lower) {
+	if (c->board == MD_BOARD_REALTEC || !lower) {
 		return;
 	}
 	if (address == 0xa130f0) {
@@ -131,11 +200,18 @@ static void cartWriteIO(unsigned upper, unsigned lower, u32 address, u16 data) {
 
 static void cartPower(void) {
 	struct MdCart* c = &md.cart;
+	if (c->board == MD_BOARD_REALTEC) {
+		memset(&c->realtec, 0, sizeof(c->realtec));
+		return;
+	}
 	for (u32 index = 0; index < 8; ++index) {
 		c->romBank[index] = c->romSize * 2 > index << 19 ? (u8) index : 0x7f;
 	}
 	c->ramWritable = 1;
-	c->eepromEnable = 0;
+	c->eepromEnable = c->m24c && c->wscl != 8;
+	if (c->m24c) {
+		m24cPower(c->m24c);
+	}
 }
 
 void mdCartHblank(bool line) {
@@ -520,10 +596,34 @@ void mdPower(bool reset) {
 	md.active = MD_ACTIVE_CPU;
 }
 
-// What ares's mia makes of a game's header (its lists of games by hash aren't here yet).
+// What ares's mia makes of a game: its header, and for the games it knows by their SHA-256, its table.
+
+static const struct MdGame {
+	u8 sha256[32];
+	u8 ramMode;
+	u32 ramSize;
+	u8 ramEnable, eeprom;
+	u32 eepromSize;
+	u8 rsda, wsda, wscl, jcart, realtec;
+} mdGames[] = {
+#include "games.inc"
+};
 
 static bool has(const char* text, char c) {
 	return strchr(text, c) != NULL;
+}
+
+static bool hashIs(const u8* data, size_t size, const char* hex) {
+	u8 digest[32];
+	sha256(data, size, digest);
+	for (int n = 0; n < 32; ++n) {
+		unsigned byte;
+		sscanf(hex + n * 2, "%2x", &byte);
+		if (digest[n] != byte) {
+			return false;
+		}
+	}
+	return true;
 }
 
 static int identifyRegion(const u8* rom, size_t size, const char* name) {
@@ -571,37 +671,107 @@ static int identifyRegion(const u8* rom, size_t size, const char* name) {
 	return u ? MD_NTSC_U : j ? MD_NTSC_J : MD_PAL;
 }
 
-static void identifyStorage(const u8* rom, size_t size) {
+// The save memory and the board; a few games' ROMs are rearranged as their cartridges have them
+// (*rom is a copy with 4 MiB of room).
+static void identifyStorage(u8* rom, size_t* length) {
 	struct MdCart* c = &md.cart;
+	size_t size = *length;
+	u8 digest[32];
+	sha256(rom, size, digest);
 	u32 offset = 0;
 	if (!memcmp(&rom[0x180], "GM MK-1563 -00", 14) && size == 4 << 20) {
 		offset = 0x200000;
 	}
+	u32 mode = 0, bytes = 0, address = 0x200000, enable = 0;
 	if (rom[0x1b0 + offset] == 'R' && rom[0x1b1 + offset] == 'A') {
 		const u8* at = &rom[0x1b4 + offset];
 		u32 from = (u32) at[0] << 24 | at[1] << 16 | at[2] << 8 | at[3];
 		u32 to = (u32) at[4] << 24 | at[5] << 16 | at[6] << 8 | at[7];
-		u32 bytes = 0;
 		if (!(from & 1) && !(to & 1)) {
-			c->ramMode = 2;
+			mode = 2;
 			bytes = (to - from + 2) >> 1;
 		}
 		if ((from & 1) && (to & 1)) {
-			c->ramMode = 3;
+			mode = 3;
 			bytes = (to - from + 2) >> 1;
 		}
 		if (!(from & 1) && (to & 1)) {
-			c->ramMode = 1;
+			mode = 1;
 			bytes = to - from + 1;
 		}
-		if (!bytes) {
-			c->ramMode = 0;
+		address = from & ~1u;
+	}
+	const struct MdGame* game = NULL;
+	for (size_t n = 0; n < sizeof(mdGames) / sizeof(mdGames[0]); ++n) {
+		if (!memcmp(mdGames[n].sha256, digest, 32)) {
+			game = &mdGames[n];
 		}
-		if (c->ramMode) {
-			c->sramAddr = from & ~1u;
-			c->sramSize = bytes << 1;
-			c->ramSize = c->ramMode == 1 ? bytes >> 1 : bytes;
+	}
+	if (game && game->ramMode) {
+		mode = game->ramMode;
+		bytes = game->ramSize;
+	}
+	if (game && game->ramEnable) {
+		enable = 1;
+	}
+
+	// Triple Play 96 and Triple Play - Gold Edition: 2 MiB of ROM, 32 KiB of RAM at $200001, and 1 MiB of ROM at $300000.
+	static const char* const triplePlay[2][3] = {
+		{"GM T-172026-04", "2712d5233e7e8f50a5a0ed954c404c16dd4bc20321ac19035bc8d3b07be10b72", "a912d184412f764cef828e36aa44868b1515bfa1730327acbe480c8b95179225"},
+		{"GM T-172116-00", "979531ead09319a57ec6e3a892128782aa9713369ba4e400414ba0d26e6053cf", "306cfa0e742cf6ee5adc1d544fccb2ef3ed3c19716055a4daceb25a2ad5aadcf"},
+	};
+	for (int n = 0; n < 2; ++n) {
+		if (!memcmp(&rom[0x180], triplePlay[n][0], 14) && size >= 3 << 20 && hashIs(rom, 2 << 20, triplePlay[n][1])) {
+			if (hashIs(&rom[2 << 20], 1 << 20, triplePlay[n][2])) {
+				if (size < 4 << 20) {
+					memset(&rom[size], 0, (4 << 20) - size);
+				}
+				size = 4 << 20;
+				memcpy(&rom[3 << 20], &rom[2 << 20], 1 << 20);
+				enable = 1;
+			} else if (size == 4 << 20 && hashIs(&rom[3 << 20], 1 << 20, triplePlay[n][2])) {
+				enable = 1;
+			}
 		}
+	}
+	// QuackShot (World) (Rev A): 512 KiB wired without A18 and A19, A20 as A19: each half four times over.
+	if (hashIs(rom, *length, "44c96f106b966d55131473ea6554522279953c73cf33e2ad34abc73f1bcc465d")) {
+		size = 2 << 20;
+		for (int n = 0; n < 4; ++n) {
+			memcpy(&rom[(1 << 20) + n * (256 << 10)], &rom[256 << 10], 256 << 10);
+		}
+		for (int n = 1; n < 4; ++n) {
+			memcpy(&rom[n * (256 << 10)], &rom[0], 256 << 10);
+		}
+	}
+	// Super Bubble Bobble (Taiwan): past its protection.
+	if (hashIs(rom, *length, "e0a310c89961d781432715f71ce92d2d559fc272a7b46ea7b77383365b27ce21")) {
+		rom[0x0123e4] = 0x60;
+		rom[0x0123e5] = 0x2a;
+	}
+	*length = size;
+
+	c->board = game && game->realtec ? MD_BOARD_REALTEC : game && game->jcart ? MD_BOARD_JCART : MD_BOARD_STANDARD;
+	if (c->board == MD_BOARD_REALTEC) {
+		return;
+	}
+	if (game && game->eeprom && game->eepromSize) {
+		// An EEPROM comes before any RAM. (ares doesn't know the X24C02, the table's type 13: nothing answers.)
+		c->sramAddr = address;
+		c->sramSize = 1;
+		if (game->eeprom <= M24C_M24C512) {
+			c->m24c = calloc(1, sizeof(struct M24c));
+			m24cLoad(c->m24c, game->eeprom);
+			c->rsda = game->rsda;
+			c->wsda = game->wsda;
+			c->wscl = game->wscl;
+		}
+	} else if (mode && bytes) {
+		c->ramMode = (u8) mode;
+		c->sramAddr = address;
+		c->sramSize = bytes << 1;
+		c->ramSize = mode == 1 ? bytes >> 1 : bytes;
+		c->ramEnable = (u8) enable;
 	}
 }
 
@@ -624,19 +794,23 @@ bool mdLoad(const u8* rom, size_t size, const char* name, int region) {
 	if (size < 0x800) {
 		return false;
 	}
+	// (The one game whose region the rearranged ROM would change isn't one of those rearranged.)
 	md.region = (u8) (region >= 0 ? region : identifyRegion(rom, size, name));
 	md.frequency = md.region == MD_PAL ? 4433618.75 * 12.0 : 315.0 / 88.0 * 1000000.0 * 15.0;
 	md.cpu.minCyclesBetweenSyncs = 0;
 
 	struct MdCart* c = &md.cart;
+	u8* image = malloc(size > 4 << 20 ? size : 4 << 20);
+	memcpy(image, rom, size);
+	identifyStorage(image, &size);
 	c->romSize = (u32) (size >> 1);
 	c->romMask = roundUp(c->romSize) - 1;
 	c->rom = malloc(sizeof(u16) * (c->romMask + 1));
 	memset(c->rom, 0xff, sizeof(u16) * (c->romMask + 1));
 	for (u32 n = 0; n < c->romSize; ++n) {
-		c->rom[n] = (u16) (rom[n * 2] << 8 | rom[n * 2 + 1]);
+		c->rom[n] = (u16) (image[n * 2] << 8 | image[n * 2 + 1]);
 	}
-	identifyStorage(rom, size);
+	free(image);
 	if (c->ramMode) {
 		c->ramMask = roundUp(c->ramSize) - 1;
 		size_t bytes = (size_t) (c->ramMask + 1) * (c->ramMode == 1 ? 2 : 1);
@@ -656,6 +830,7 @@ bool mdLoad(const u8* rom, size_t size, const char* name, int region) {
 void mdUnload(void) {
 	free(md.cart.rom);
 	free(md.cart.ram);
+	free(md.cart.m24c);
 	free(md.canvas);
 	free(md.picture);
 	for (u32 n = 0; n < md.heldCapacity; ++n) {

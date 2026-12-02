@@ -7,6 +7,7 @@
 #define ARMGEN_MD_H
 
 #include "../common.h"
+#include "../m24c.h"
 #include "../m68k.h"
 #include "../sn76489.h"
 #include "../ym2612.h"
@@ -205,7 +206,16 @@ struct MdCart {
 	u32 sramAddr, sramSize;
 	u8 romBank[8];
 	u8 ramEnable, ramWritable, eepromEnable;
+	u8 board;        // MD_BOARD_*
+	struct M24c* m24c;  // the save EEPROM, if there is one
+	u8 rsda, wsda, wscl;
+	u8 jcartSelect;
+	struct {
+		u8 bank, size, enable;
+	} realtec;
 };
+
+enum { MD_BOARD_STANDARD, MD_BOARD_JCART, MD_BOARD_REALTEC };
 
 struct Md {
 	u8 region;

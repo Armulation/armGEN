@@ -112,7 +112,7 @@ static int megaDrive(const char* path, uint64_t count) {
 		fprintf(stderr, "can't load the game\n");
 		return 1;
 	}
-	printf("board=%s region=%s\n", "", regionNames[md.region]);
+	printf("board=%s region=%s\n", md.cart.board == MD_BOARD_REALTEC ? "REALTEC" : "", regionNames[md.region]);
 	FILE* frameLog = getenv("FRAMELOG") ? fopen(getenv("FRAMELOG"), "w") : NULL;
 	if (getenv("AUDIOOUT")) {
 		char out[4096];
