@@ -1,21 +1,21 @@
 // Made by tools/sh2gen.py from ares's SH-2 (component/processor/sh2); edit that, not this.
 
-static inline void shADD(u32 m, u32 n) {
+static inline void shADD(struct SH2* S, u32 m, u32 n) {
   R[n] += R[m];
 }
 
-static inline void shADDC(u32 m, u32 n) {
+static inline void shADDC(struct SH2* S, u32 m, u32 n) {
   u32 a = R[n];
   u32 b = a + R[m];
   R[n] = b + SR.T;
   SR.T = a > b || b > R[n];
 }
 
-static inline void shADDI(u32 i, u32 n) {
+static inline void shADDI(struct SH2* S, u32 i, u32 n) {
   R[n] += (s8)i;
 }
 
-static inline void shADDV(u32 m, u32 n) {
+static inline void shADDV(struct SH2* S, u32 m, u32 n) {
   u32 d = ((s32)R[n] < 0);
   u32 s = ((s32)R[m] < 0) + d;
   R[n] += R[m];
@@ -23,110 +23,110 @@ static inline void shADDV(u32 m, u32 n) {
   SR.T = s != 1 ? r == 1 : 0;
 }
 
-static inline void shAND(u32 m, u32 n) {
+static inline void shAND(struct SH2* S, u32 m, u32 n) {
   R[n] &= R[m];
 }
 
-static inline void shANDI(u32 i) {
+static inline void shANDI(struct SH2* S, u32 i) {
   R[0] &= i;
 }
 
-static inline void shANDM(u32 i) {
+static inline void shANDM(struct SH2* S, u32 i) {
   u8 b = readByte(GBR + R[0]);
   writeByte(GBR + R[0], b & i);
 }
 
-static inline void shBF(u32 d) {
+static inline void shBF(struct SH2* S, u32 d) {
   if(inDelaySlot()) return illegalSlotInstruction();
   if(SR.T == 0) {
     branch(PC + 4 + (s8)d * 2);
   }
 }
 
-static inline void shBFS(u32 d) {
+static inline void shBFS(struct SH2* S, u32 d) {
   if(inDelaySlot()) return illegalSlotInstruction();
   if(SR.T == 0) {
     delaySlot(PC + 4 + (s8)d * 2);
   }
 }
 
-static inline void shBRA(u32 d) {
+static inline void shBRA(struct SH2* S, u32 d) {
   if(inDelaySlot()) return illegalSlotInstruction();
   delaySlot(PC + 4 + i12(d) * 2);
 }
 
-static inline void shBRAF(u32 m) {
+static inline void shBRAF(struct SH2* S, u32 m) {
   if(inDelaySlot()) return illegalSlotInstruction();
   delaySlot(PC + 4 + R[m]);
 }
 
-static inline void shBSR(u32 d) {
+static inline void shBSR(struct SH2* S, u32 d) {
   if(inDelaySlot()) return illegalSlotInstruction();
   PR = PC;
   delaySlot(PC + 4 + i12(d) * 2);
 }
 
-static inline void shBSRF(u32 m) {
+static inline void shBSRF(struct SH2* S, u32 m) {
   if(inDelaySlot()) return illegalSlotInstruction();
   PR = PC;
   delaySlot(PC + 4 + R[m]);
 }
 
-static inline void shBT(u32 d) {
+static inline void shBT(struct SH2* S, u32 d) {
   if(inDelaySlot()) return illegalSlotInstruction();
   if(SR.T == 1) {
     branch(PC + 4 + (s8)d * 2);
   }
 }
 
-static inline void shBTS(u32 d) {
+static inline void shBTS(struct SH2* S, u32 d) {
   if(inDelaySlot()) return illegalSlotInstruction();
   if(SR.T == 1) {
     delaySlot(PC + 4 + (s8)d * 2);
   }
 }
 
-static inline void shCLRMAC(void) {
+static inline void shCLRMAC(struct SH2* S) {
   MAC = 0;
 }
 
-static inline void shCLRT(void) {
+static inline void shCLRT(struct SH2* S) {
   SR.T = 0;
 }
 
-static inline void shCMPEQ(u32 m, u32 n) {
+static inline void shCMPEQ(struct SH2* S, u32 m, u32 n) {
   SR.T = R[n] == R[m];
 }
 
-static inline void shCMPGE(u32 m, u32 n) {
+static inline void shCMPGE(struct SH2* S, u32 m, u32 n) {
   SR.T = (s32)R[n] >= (s32)R[m];
 }
 
-static inline void shCMPGT(u32 m, u32 n) {
+static inline void shCMPGT(struct SH2* S, u32 m, u32 n) {
   SR.T = (s32)R[n] > (s32)R[m];
 }
 
-static inline void shCMPHI(u32 m, u32 n) {
+static inline void shCMPHI(struct SH2* S, u32 m, u32 n) {
   SR.T = R[n] > R[m];
 }
 
-static inline void shCMPHS(u32 m, u32 n) {
+static inline void shCMPHS(struct SH2* S, u32 m, u32 n) {
   SR.T = R[n] >= R[m];
 }
 
-static inline void shCMPIM(u32 i) {
+static inline void shCMPIM(struct SH2* S, u32 i) {
   SR.T = R[0] == (s8)i;
 }
 
-static inline void shCMPPL(u32 n) {
+static inline void shCMPPL(struct SH2* S, u32 n) {
   SR.T = (s32)R[n] > 0;
 }
 
-static inline void shCMPPZ(u32 n) {
+static inline void shCMPPZ(struct SH2* S, u32 n) {
   SR.T = (s32)R[n] >= 0;
 }
 
-static inline void shCMPSTR(u32 m, u32 n) {
+static inline void shCMPSTR(struct SH2* S, u32 m, u32 n) {
   u32 t = R[n] ^ R[m];
   SR.T = !(t & 0xff << 24)
       || !(t & 0xff << 16)
@@ -134,19 +134,19 @@ static inline void shCMPSTR(u32 m, u32 n) {
       || !(t & 0xff);
 }
 
-static inline void shDIV0S(u32 m, u32 n) {
+static inline void shDIV0S(struct SH2* S, u32 m, u32 n) {
   SR.Q = R[n] >> 31;
   SR.M = R[m] >> 31;
   SR.T = SR.Q != SR.M;
 }
 
-static inline void shDIV0U(void) {
+static inline void shDIV0U(struct SH2* S) {
   SR.Q = 0;
   SR.M = 0;
   SR.T = 0;
 }
 
-static inline void shDIV1(u32 m, u32 n) {
+static inline void shDIV1(struct SH2* S, u32 m, u32 n) {
   bool q = SR.Q;
   SR.Q = R[n] >> 31;
   u64 r = (u32) (R[n] << 1) | SR.T;
@@ -160,116 +160,116 @@ static inline void shDIV1(u32 m, u32 n) {
   SR.T = 1 - (SR.Q ^ SR.M);
 }
 
-static inline void shDMULS(u32 m, u32 n) {
+static inline void shDMULS(struct SH2* S, u32 m, u32 n) {
   MAC = (s64)(s32)R[n] * (s32)R[m];
 }
 
-static inline void shDMULU(u32 m, u32 n) {
+static inline void shDMULU(struct SH2* S, u32 m, u32 n) {
   MAC = (u64)R[n] * (u64)R[m];
 }
 
-static inline void shDT(u32 n) {
+static inline void shDT(struct SH2* S, u32 n) {
   SR.T = --R[n] == 0;
 }
 
-static inline void shEXTSB(u32 m, u32 n) {
+static inline void shEXTSB(struct SH2* S, u32 m, u32 n) {
   R[n] = (s8)R[m];
 }
 
-static inline void shEXTSW(u32 m, u32 n) {
+static inline void shEXTSW(struct SH2* S, u32 m, u32 n) {
   R[n] = (s16)R[m];
 }
 
-static inline void shEXTUB(u32 m, u32 n) {
+static inline void shEXTUB(struct SH2* S, u32 m, u32 n) {
   R[n] = (u8)R[m];
 }
 
-static inline void shEXTUW(u32 m, u32 n) {
+static inline void shEXTUW(struct SH2* S, u32 m, u32 n) {
   R[n] = (u16)R[m];
 }
 
-static inline void shILLEGAL(void) {
+static inline void shILLEGAL(struct SH2* S) {
   illegalInstruction();
 }
 
-static inline void shJMP(u32 m) {
+static inline void shJMP(struct SH2* S, u32 m) {
   if(inDelaySlot()) return illegalSlotInstruction();
   delaySlot(R[m] + 4);
 }
 
-static inline void shJSR(u32 m) {
+static inline void shJSR(struct SH2* S, u32 m) {
   if(inDelaySlot()) return illegalSlotInstruction();
   PR = PC;
   delaySlot(R[m] + 4);
 }
 
-static inline void shLDCSR(u32 m) {
+static inline void shLDCSR(struct SH2* S, u32 m) {
   srSet(R[m]);
   ID = 1;
 }
 
-static inline void shLDCGBR(u32 m) {
+static inline void shLDCGBR(struct SH2* S, u32 m) {
   GBR = R[m];
   ID = 1;
 }
 
-static inline void shLDCVBR(u32 m) {
+static inline void shLDCVBR(struct SH2* S, u32 m) {
   VBR = R[m];
   ID = 1;
 }
 
-static inline void shLDCMSR(u32 m) {
+static inline void shLDCMSR(struct SH2* S, u32 m) {
   srSet(readLong(R[m]));
   R[m] += 4;
   ID = 1;
 }
 
-static inline void shLDCMGBR(u32 m) {
+static inline void shLDCMGBR(struct SH2* S, u32 m) {
   GBR = readLong(R[m]);
   R[m] += 4;
   ID = 1;
 }
 
-static inline void shLDCMVBR(u32 m) {
+static inline void shLDCMVBR(struct SH2* S, u32 m) {
   VBR = readLong(R[m]);
   R[m] += 4;
   ID = 1;
 }
 
-static inline void shLDSMACH(u32 m) {
+static inline void shLDSMACH(struct SH2* S, u32 m) {
   MACH = R[m];
   ID = 1;
 }
 
-static inline void shLDSMACL(u32 m) {
+static inline void shLDSMACL(struct SH2* S, u32 m) {
   MACL = R[m];
   ID = 1;
 }
 
-static inline void shLDSPR(u32 m) {
+static inline void shLDSPR(struct SH2* S, u32 m) {
   PR = R[m];
   ID = 1;
 }
 
-static inline void shLDSMMACH(u32 m) {
+static inline void shLDSMMACH(struct SH2* S, u32 m) {
   MACH = readLong(R[m]);
   R[m] += 4;
   ID = 1;
 }
 
-static inline void shLDSMMACL(u32 m) {
+static inline void shLDSMMACL(struct SH2* S, u32 m) {
   MACL = readLong(R[m]);
   R[m] += 4;
   ID = 1;
 }
 
-static inline void shLDSMPR(u32 m) {
+static inline void shLDSMPR(struct SH2* S, u32 m) {
   PR = readLong(R[m]);
   R[m] += 4;
   ID = 1;
 }
 
-static inline void shMACW(u32 m, u32 n) {
+static inline void shMACW(struct SH2* S, u32 m, u32 n) {
   s16 a = readWord(R[n]);
   R[n] += 2;
   s16 b = readWord(R[m]);
@@ -283,7 +283,7 @@ static inline void shMACW(u32 m, u32 n) {
   }
 }
 
-static inline void shMACL_(u32 m, u32 n) {
+static inline void shMACL_(struct SH2* S, u32 m, u32 n) {
   s32 a = readLong(R[n]);
   R[n] += 4;
   s32 b = readLong(R[m]);
@@ -292,287 +292,287 @@ static inline void shMACL_(u32 m, u32 n) {
   if(SR.S) MAC = sclamp(48, MAC);
 }
 
-static inline void shMOV(u32 m, u32 n) {
+static inline void shMOV(struct SH2* S, u32 m, u32 n) {
   R[n] = R[m];
 }
 
-static inline void shMOVBL(u32 m, u32 n) {
+static inline void shMOVBL(struct SH2* S, u32 m, u32 n) {
   R[n] = (s8)readByte(R[m]);
 }
 
-static inline void shMOVBL0(u32 m, u32 n) {
+static inline void shMOVBL0(struct SH2* S, u32 m, u32 n) {
   R[n] = (s8)readByte(R[m] + R[0]);
 }
 
-static inline void shMOVBL4(u32 m, u32 d) {
+static inline void shMOVBL4(struct SH2* S, u32 m, u32 d) {
   R[0] = (s8)readByte(R[m] + d);
 }
 
-static inline void shMOVBLG(u32 d) {
+static inline void shMOVBLG(struct SH2* S, u32 d) {
   R[0] = (s8)readByte(GBR + d);
 }
 
-static inline void shMOVBM(u32 m, u32 n) {
+static inline void shMOVBM(struct SH2* S, u32 m, u32 n) {
   u32 t = R[m];
   R[n] -= 1;
   writeByte(R[n], t);
 }
 
-static inline void shMOVBP(u32 m, u32 n) {
+static inline void shMOVBP(struct SH2* S, u32 m, u32 n) {
   R[n] = (s8)readByte(R[m]);
   if(n != m) R[m] += 1;
 }
 
-static inline void shMOVBS(u32 m, u32 n) {
+static inline void shMOVBS(struct SH2* S, u32 m, u32 n) {
   writeByte(R[n], R[m]);
 }
 
-static inline void shMOVBS0(u32 m, u32 n) {
+static inline void shMOVBS0(struct SH2* S, u32 m, u32 n) {
   writeByte(R[n] + R[0], R[m]);
 }
 
-static inline void shMOVBS4(u32 d, u32 n) {
+static inline void shMOVBS4(struct SH2* S, u32 d, u32 n) {
   writeByte(R[n] + d, R[0]);
 }
 
-static inline void shMOVBSG(u32 d) {
+static inline void shMOVBSG(struct SH2* S, u32 d) {
   writeByte(GBR + d, R[0]);
 }
 
-static inline void shMOVWL(u32 m, u32 n) {
+static inline void shMOVWL(struct SH2* S, u32 m, u32 n) {
   R[n] = (s16)readWord(R[m]);
 }
 
-static inline void shMOVWL0(u32 m, u32 n) {
+static inline void shMOVWL0(struct SH2* S, u32 m, u32 n) {
   R[n] = (s16)readWord(R[m] + R[0]);
 }
 
-static inline void shMOVWL4(u32 m, u32 d) {
+static inline void shMOVWL4(struct SH2* S, u32 m, u32 d) {
   R[0] = (s16)readWord(R[m] + d * 2);
 }
 
-static inline void shMOVWLG(u32 d) {
+static inline void shMOVWLG(struct SH2* S, u32 d) {
   R[0] = (s16)readWord(GBR + d * 2);
 }
 
-static inline void shMOVWM(u32 m, u32 n) {
+static inline void shMOVWM(struct SH2* S, u32 m, u32 n) {
   u32 t = R[m];
   R[n] -= 2;
   writeWord(R[n], t);
 }
 
-static inline void shMOVWP(u32 m, u32 n) {
+static inline void shMOVWP(struct SH2* S, u32 m, u32 n) {
   R[n] = (s16)readWord(R[m]);
   if(n != m) R[m] += 2;
 }
 
-static inline void shMOVWS(u32 m, u32 n) {
+static inline void shMOVWS(struct SH2* S, u32 m, u32 n) {
   writeWord(R[n], R[m]);
 }
 
-static inline void shMOVWS0(u32 m, u32 n) {
+static inline void shMOVWS0(struct SH2* S, u32 m, u32 n) {
   writeWord(R[n] + R[0], R[m]);
 }
 
-static inline void shMOVWS4(u32 d, u32 n) {
+static inline void shMOVWS4(struct SH2* S, u32 d, u32 n) {
   writeWord(R[n] + d * 2, R[0]);
 }
 
-static inline void shMOVWSG(u32 d) {
+static inline void shMOVWSG(struct SH2* S, u32 d) {
   writeWord(GBR + d * 2, R[0]);
 }
 
-static inline void shMOVLL(u32 m, u32 n) {
+static inline void shMOVLL(struct SH2* S, u32 m, u32 n) {
   R[n] = readLong(R[m]);
 }
 
-static inline void shMOVLL0(u32 m, u32 n) {
+static inline void shMOVLL0(struct SH2* S, u32 m, u32 n) {
   R[n] = readLong(R[m] + R[0]);
 }
 
-static inline void shMOVLL4(u32 m, u32 d, u32 n) {
+static inline void shMOVLL4(struct SH2* S, u32 m, u32 d, u32 n) {
   R[n] = readLong(R[m] + d * 4);
 }
 
-static inline void shMOVLLG(u32 d) {
+static inline void shMOVLLG(struct SH2* S, u32 d) {
   R[0] = readLong(GBR + d * 4);
 }
 
-static inline void shMOVLM(u32 m, u32 n) {
+static inline void shMOVLM(struct SH2* S, u32 m, u32 n) {
   u32 t = R[m];
   R[n] -= 4;
   writeLong(R[n], t);
 }
 
-static inline void shMOVLP(u32 m, u32 n) {
+static inline void shMOVLP(struct SH2* S, u32 m, u32 n) {
   R[n] = readLong(R[m]);
   if(n != m) R[m] += 4;
 }
 
-static inline void shMOVLS(u32 m, u32 n) {
+static inline void shMOVLS(struct SH2* S, u32 m, u32 n) {
   writeLong(R[n], R[m]);
 }
 
-static inline void shMOVLS0(u32 m, u32 n) {
+static inline void shMOVLS0(struct SH2* S, u32 m, u32 n) {
   writeLong(R[n] + R[0], R[m]);
 }
 
-static inline void shMOVLS4(u32 m, u32 d, u32 n) {
+static inline void shMOVLS4(struct SH2* S, u32 m, u32 d, u32 n) {
   writeLong(R[n] + d * 4, R[m]);
 }
 
-static inline void shMOVLSG(u32 d) {
+static inline void shMOVLSG(struct SH2* S, u32 d) {
   writeLong(GBR + d * 4, R[0]);
 }
 
-static inline void shMOVI(u32 i, u32 n) {
+static inline void shMOVI(struct SH2* S, u32 i, u32 n) {
   R[n] = (s8)i;
 }
 
-static inline void shMOVWI(u32 d, u32 n) {
+static inline void shMOVWI(struct SH2* S, u32 d, u32 n) {
   u32 pc = inDelaySlot() ? PPC - 2 : PC;
   R[n] = (s16)readWord(pc + d * 2);
 }
 
-static inline void shMOVLI(u32 d, u32 n) {
+static inline void shMOVLI(struct SH2* S, u32 d, u32 n) {
   u32 pc = inDelaySlot() ? PPC - 2 : PC;
   R[n] = readLong((pc & ~3) + d * 4);
 }
 
-static inline void shMOVA(u32 d) {
+static inline void shMOVA(struct SH2* S, u32 d) {
   u32 pc = inDelaySlot() ? PPC - 2 : PC;
   R[0] = (pc & ~3) + d * 4;
 }
 
-static inline void shMOVT(u32 n) {
+static inline void shMOVT(struct SH2* S, u32 n) {
   R[n] = SR.T;
 }
 
-static inline void shMULL(u32 m, u32 n) {
+static inline void shMULL(struct SH2* S, u32 m, u32 n) {
   MACL = R[n] * R[m];
 }
 
-static inline void shMULS(u32 m, u32 n) {
+static inline void shMULS(struct SH2* S, u32 m, u32 n) {
   MACL = (s16)R[n] * (s16)R[m];
 }
 
-static inline void shMULU(u32 m, u32 n) {
+static inline void shMULU(struct SH2* S, u32 m, u32 n) {
   MACL = (u16)R[n] * (u16)R[m];
 }
 
-static inline void shNEG(u32 m, u32 n) {
+static inline void shNEG(struct SH2* S, u32 m, u32 n) {
   R[n] = 0 - R[m];
 }
 
-static inline void shNEGC(u32 m, u32 n) {
+static inline void shNEGC(struct SH2* S, u32 m, u32 n) {
   u32 t = 0 - R[m];
   R[n] = t - SR.T;
   SR.T = 0 < t || t < R[n];
 }
 
-static inline void shNOP(void) {
+static inline void shNOP(struct SH2* S) {
 }
 
-static inline void shNOT(u32 m, u32 n) {
+static inline void shNOT(struct SH2* S, u32 m, u32 n) {
   R[n] = ~R[m];
 }
 
-static inline void shOR(u32 m, u32 n) {
+static inline void shOR(struct SH2* S, u32 m, u32 n) {
   R[n] |= R[m];
 }
 
-static inline void shORI(u32 i) {
+static inline void shORI(struct SH2* S, u32 i) {
   R[0] |= i;
 }
 
-static inline void shORM(u32 i) {
+static inline void shORM(struct SH2* S, u32 i) {
   u8 b = readByte(GBR + R[0]);
   writeByte(GBR + R[0], b | i);
 }
 
-static inline void shROTCL(u32 n) {
+static inline void shROTCL(struct SH2* S, u32 n) {
   bool c = R[n] >> 31;
   R[n] = R[n] << 1 | SR.T;
   SR.T = c;
 }
 
-static inline void shROTCR(u32 n) {
+static inline void shROTCR(struct SH2* S, u32 n) {
   bool c = R[n] & 1;
   R[n] = R[n] >> 1 | SR.T << 31;
   SR.T = c;
 }
 
-static inline void shROTL(u32 n) {
+static inline void shROTL(struct SH2* S, u32 n) {
   SR.T = R[n] >> 31;
   R[n] = R[n] << 1 | R[n] >> 31;
 }
 
-static inline void shROTR(u32 n) {
+static inline void shROTR(struct SH2* S, u32 n) {
   SR.T = R[n] & 1;
   R[n] = R[n] >> 1 | R[n] << 31;
 }
 
-static inline void shRTE(void) {
+static inline void shRTE(struct SH2* S) {
   if(inDelaySlot()) return illegalSlotInstruction();
   delaySlot(readLong(SP + 0) + 4);
   srSet(readLong(SP + 4));
   SP += 8;
 }
 
-static inline void shRTS(void) {
+static inline void shRTS(struct SH2* S) {
   if(inDelaySlot()) return illegalSlotInstruction();
   delaySlot(PR + 4);
 }
 
-static inline void shSETT(void) {
+static inline void shSETT(struct SH2* S) {
   SR.T = 1;
 }
 
-static inline void shSHAL(u32 n) {
+static inline void shSHAL(struct SH2* S, u32 n) {
   SR.T = R[n] >> 31;
   R[n] <<= 1;
 }
 
-static inline void shSHAR(u32 n) {
+static inline void shSHAR(struct SH2* S, u32 n) {
   SR.T = R[n] & 1;
   R[n] = (s32)R[n] >> 1;
 }
 
-static inline void shSHLL(u32 n) {
+static inline void shSHLL(struct SH2* S, u32 n) {
   SR.T = R[n] >> 31;
   R[n] <<= 1;
 }
 
-static inline void shSHLL2(u32 n) {
+static inline void shSHLL2(struct SH2* S, u32 n) {
   R[n] <<= 2;
 }
 
-static inline void shSHLL8(u32 n) {
+static inline void shSHLL8(struct SH2* S, u32 n) {
   R[n] <<= 8;
 }
 
-static inline void shSHLL16(u32 n) {
+static inline void shSHLL16(struct SH2* S, u32 n) {
   R[n] <<= 16;
 }
 
-static inline void shSHLR(u32 n) {
+static inline void shSHLR(struct SH2* S, u32 n) {
   SR.T = R[n] & 1;
   R[n] >>= 1;
 }
 
-static inline void shSHLR2(u32 n) {
+static inline void shSHLR2(struct SH2* S, u32 n) {
   R[n] >>= 2;
 }
 
-static inline void shSHLR8(u32 n) {
+static inline void shSHLR8(struct SH2* S, u32 n) {
   R[n] >>= 8;
 }
 
-static inline void shSHLR16(u32 n) {
+static inline void shSHLR16(struct SH2* S, u32 n) {
   R[n] >>= 16;
 }
 
-static inline void shSLEEP(void) {
+static inline void shSLEEP(struct SH2* S) {
   if(!ET) {
     PC -= 2;
   } else {
@@ -580,84 +580,84 @@ static inline void shSLEEP(void) {
   }
 }
 
-static inline void shSTCSR(u32 n) {
+static inline void shSTCSR(struct SH2* S, u32 n) {
   R[n] = srGet();
   ID = 1;
 }
 
-static inline void shSTCGBR(u32 n) {
+static inline void shSTCGBR(struct SH2* S, u32 n) {
   R[n] = GBR;
   ID = 1;
 }
 
-static inline void shSTCVBR(u32 n) {
+static inline void shSTCVBR(struct SH2* S, u32 n) {
   R[n] = VBR;
   ID = 1;
 }
 
-static inline void shSTCMSR(u32 n) {
+static inline void shSTCMSR(struct SH2* S, u32 n) {
   R[n] -= 4;
   writeLong(R[n], srGet());
   ID = 1;
 }
 
-static inline void shSTCMGBR(u32 n) {
+static inline void shSTCMGBR(struct SH2* S, u32 n) {
   R[n] -= 4;
   writeLong(R[n], GBR);
   ID = 1;
 }
 
-static inline void shSTCMVBR(u32 n) {
+static inline void shSTCMVBR(struct SH2* S, u32 n) {
   R[n] -= 4;
   writeLong(R[n], VBR);
   ID = 1;
 }
 
-static inline void shSTSMACH(u32 n) {
+static inline void shSTSMACH(struct SH2* S, u32 n) {
   R[n] = MACH;
   ID = 1;
 }
 
-static inline void shSTSMACL(u32 n) {
+static inline void shSTSMACL(struct SH2* S, u32 n) {
   R[n] = MACL;
   ID = 1;
 }
 
-static inline void shSTSPR(u32 n) {
+static inline void shSTSPR(struct SH2* S, u32 n) {
   R[n] = PR;
   ID = 1;
 }
 
-static inline void shSTSMMACH(u32 n) {
+static inline void shSTSMMACH(struct SH2* S, u32 n) {
   R[n] -= 4;
   writeLong(R[n], MACH);
   ID = 1;
 }
 
-static inline void shSTSMMACL(u32 n) {
+static inline void shSTSMMACL(struct SH2* S, u32 n) {
   R[n] -= 4;
   writeLong(R[n], MACL);
   ID = 1;
 }
 
-static inline void shSTSMPR(u32 n) {
+static inline void shSTSMPR(struct SH2* S, u32 n) {
   R[n] -= 4;
   writeLong(R[n], PR);
   ID = 1;
 }
 
-static inline void shSUB(u32 m, u32 n) {
+static inline void shSUB(struct SH2* S, u32 m, u32 n) {
   R[n] -= R[m];
 }
 
-static inline void shSUBC(u32 m, u32 n) {
+static inline void shSUBC(struct SH2* S, u32 m, u32 n) {
   u32 a = R[n];
   u32 b = a - R[m];
   R[n] = b - SR.T;
   SR.T = a < b || b < R[n];
 }
 
-static inline void shSUBV(u32 m, u32 n) {
+static inline void shSUBV(struct SH2* S, u32 m, u32 n) {
   u32 d = ((s32)R[n] < 0);
   u32 s = ((s32)R[m] < 0) + d;
   R[n] -= R[m];
@@ -665,59 +665,59 @@ static inline void shSUBV(u32 m, u32 n) {
   SR.T = s == 1 ? r == 1 : 0;
 }
 
-static inline void shSWAPB(u32 m, u32 n) {
+static inline void shSWAPB(struct SH2* S, u32 m, u32 n) {
   R[n] = R[m] & ~0xffff | R[m] >> 8 & 0x00ff | R[m] << 8 & 0xff00;
 }
 
-static inline void shSWAPW(u32 m, u32 n) {
+static inline void shSWAPW(struct SH2* S, u32 m, u32 n) {
   R[n] = R[m] << 16 | R[m] >> 16;
 }
 
-static inline void shTAS(u32 n) {
+static inline void shTAS(struct SH2* S, u32 n) {
   
   u8 b = readByteInternal(R[n]);
   SR.T = b == 0;
   writeByte(R[n], b | 0x80);
 }
 
-static inline void shTRAPA(u32 i) {
+static inline void shTRAPA(struct SH2* S, u32 i) {
   if(inDelaySlot()) return illegalSlotInstruction();
   push(srGet());
   push(PC - 2);
   branch(readLong(VBR + i * 4) + 4);
 }
 
-static inline void shTST(u32 m, u32 n) {
+static inline void shTST(struct SH2* S, u32 m, u32 n) {
   SR.T = (R[n] & R[m]) == 0;
 }
 
-static inline void shTSTI(u32 i) {
+static inline void shTSTI(struct SH2* S, u32 i) {
   SR.T = (R[0] & i) == 0;
 }
 
-static inline void shTSTM(u32 i) {
+static inline void shTSTM(struct SH2* S, u32 i) {
   u8 b = readByte(GBR + R[0]);
   SR.T = (b & i) == 0;
 }
 
-static inline void shXOR(u32 m, u32 n) {
+static inline void shXOR(struct SH2* S, u32 m, u32 n) {
   R[n] ^= R[m];
 }
 
-static inline void shXORI(u32 i) {
+static inline void shXORI(struct SH2* S, u32 i) {
   R[0] ^= i;
 }
 
-static inline void shXORM(u32 i) {
+static inline void shXORM(struct SH2* S, u32 i) {
   u8 b = readByte(GBR + R[0]);
   writeByte(GBR + R[0], b ^ i);
 }
 
-static inline void shXTRCT(u32 m, u32 n) {
+static inline void shXTRCT(struct SH2* S, u32 m, u32 n) {
   R[n] = R[n] >> 16 | R[m] << 16;
 }
 
-static void shExecute(u16 opcode)
+static void shExecute(struct SH2* S, u16 opcode)
 {
   #define n   (opcode >> 8 & 0x00f)
   #define m   (opcode >> 4 & 0x00f)

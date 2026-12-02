@@ -2,7 +2,7 @@
 # sh2gen.py <ares checkout> <out.inc>: makes src/sh2-ops.inc, the SH-2's instructions and its decoder,
 # from ares's component/processor/sh2 (instructions.cpp and decoder.hpp). The instructions are nearly C
 # as they stand: the status register becomes two functions, the sized casts and clamps become macros,
-# and each gets a prefix. The decoder is ares's own table, used through three macros (sh2.inc).
+# and each gets a prefix and the processor as its first argument. The decoder is ares's own table, used through three macros (sh2.inc).
 import re, sys
 
 ares, out = sys.argv[1], sys.argv[2]
@@ -23,12 +23,12 @@ for m in re.finditer(r'^auto SH2::(\w+)\((.*?)\) -> void \{(.*?)^\}', source, re
 	body = re.sub(r'\bu32\(', '(u32) (', body)
 	if 'constexpr' in body or '<' in re.sub(r'<<|<=|< |<\d', '', body):
 		sys.exit('not understood: ' + name)
-	lines.append('static inline void sh%s(%s) {%s}\n' % (name, params or 'void', body))
+	lines.append('static inline void sh%s(struct SH2* S%s) {%s}\n' % (name, ', ' + params if params else '', body))
 decoder = open(z + 'decoder.hpp').read()
 for name in set(re.findall(r'\b(?:op|br)\((?:range\d+\([^)]*\)|[^,]+), (\w+)', decoder)):
 	if name not in names:
 		sys.exit('no instruction ' + name)
-lines.append('static void shExecute(u16 opcode)')
+lines.append('static void shExecute(struct SH2* S, u16 opcode)')
 lines.append(decoder.rstrip())
 open(out, 'w').write('\n'.join(lines) + '\n')
 print(len(names), 'instructions')
