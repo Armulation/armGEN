@@ -1,0 +1,149 @@
+/* Copyright (c) 2004-2025 ares team, Near et al
+ * Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ * Ported from ares (ISC); see LICENSES/ISC-ares.txt. */
+#ifndef ARMGEN_MCD_H
+#define ARMGEN_MCD_H
+
+#include "../common.h"
+#include "../m68k.h"
+
+// Sega Mega CD, ares's (ares/md/mcd): the second 68000 with what it carries along as its clock moves on
+// (the CD drive and its controller, the graphics chip, the timer and the PCM chip).
+// UNFINISHED: the CD controller, the graphics chip and the PCM chip are here; the drive, the registers
+// and the processor itself are not, and nothing uses this yet.
+
+struct McdIrq {
+	u8 enable, pending;
+};
+
+struct McdCdc {
+	u16 ram[8192];
+	u8 address;
+	u16 stopwatch;
+	struct {
+		struct McdIrq line, decoder, transfer, command;
+	} irq;
+	struct {
+		u8 fifo[8];
+		u8 read, write, empty;
+	} command;
+	struct {
+		u8 fifo[8];
+		u8 read, write, empty, enable, active, busy, wait;
+	} status;
+	struct {
+		u8 destination;
+		u32 address;
+		u16 source, target, pointer, length;
+		u8 enable, active, busy, wait, ready, completed;
+	} transfer;
+	struct {
+		u8 enable, mode, form, valid;
+	} decoder;
+	struct {
+		u8 minute, second, frame, mode;
+	} header;
+	struct {
+		u8 file, channel, submode, coding;
+	} subheader;
+	struct {
+		u8 head, mode, form, commandBreak, modeByteCheck, erasureRequest, writeRequest, pCodeCorrection, qCodeCorrection;
+		u8 autoCorrection, errorCorrection, edcCorrection, correctionWrite, descramble, syncDetection, syncInterrupt;
+		u8 erasureCorrection, statusTrigger, statusControl;
+	} control;
+};
+
+struct McdGpu {
+	struct McdIrq irq;
+	struct {
+		struct {
+			u8 background, foreground;
+		} color;
+		u16 data;
+	} font;
+	struct {
+		u8 repeat;
+		struct {
+			u8 size;  // 0: 16x16, 1: 32x32
+		} tile;
+		struct {
+			u8 size;  // 0: 1x1, 1: 16x16
+			u32 base, address;
+		} map;
+	} stamp;
+	struct {
+		u32 base;
+		u8 offset, vcells, vdots;
+		u16 hdots;
+		u32 address;
+	} image;
+	struct {
+		u32 base, address;
+	} vector;
+	u8 active;
+	u32 counter, period;
+};
+
+struct McdPcm {
+	u8 ram[65536];
+	struct {
+		u8 enable, bank, channel;
+	} io;
+	struct {
+		u8 enable, envelope, pan;
+		u16 step, loop;
+		u8 start;
+		u32 address;
+	} channels[8];
+};
+
+struct Mcd {
+	struct M68000 m68k;
+	u16 pram[262144];  // program RAM
+	u16 wram[131072];  // word RAM
+	struct {
+		u8 run, request, halt;
+		u16 wramLatch;
+		u8 wramSwitchRequest, wramSwitch, wramSelect, wramMode, wramPriority, pramBank, pramProtect;
+		u32 vectorLevel4;
+	} io;
+	struct {
+		u8 pending;
+		struct McdIrq reset, subcode;
+	} irq;
+	struct McdCdc cdc;
+	struct McdGpu gpu;
+	struct McdPcm pcm;
+	void (*pcmSample)(double left, double right);
+};
+
+extern struct Mcd mcd;
+
+// One of the interrupt sources asked for, or withdrew: true if that changed anything.
+bool mcdIrqRaise(struct McdIrq* irq);
+bool mcdIrqLower(struct McdIrq* irq);
+
+void mcdCdcClock(void);
+void mcdCdcDecode(i32 sector);
+u8 mcdCdcRead(void);
+void mcdCdcWrite(u8 data);
+void mcdCdcPower(void);
+void mcdCdcTransferDma(void);
+u16 mcdCdcTransferRead(void);
+
+void mcdGpuStep(u32 clocks);
+void mcdGpuStart(void);
+void mcdGpuPower(void);
+
+void mcdPcmClock(void);
+u8 mcdPcmRead(u32 address, u8 data);
+void mcdPcmWrite(u32 address, u8 data);
+void mcdPcmPower(void);
+
+// Not written yet: the sub CPU's bus (the controller's DMA writes through it) and the disc.
+void mcdWrite(unsigned upper, unsigned lower, u32 address, u16 data);
+bool mcdDiscRead(i32 sector, u8 data[2352]);  // a sector as it is on the disc; false if there is no disc
+
+#endif
