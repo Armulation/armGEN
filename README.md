@@ -11,9 +11,9 @@ checked against ares itself, frame by frame and sample by sample.
 |---|---|
 | Master System, Game Gear | Runs. Pictures and sound match ares on the games checked. |
 | SG-1000 | Runs. Pictures and sound match ares on the cartridge games checked. |
-| Mega Drive | Runs: 68000, Z80, VDP, YM2612, PSG, three- and six-button pads, save RAM, serial EEPROMs, the J-Cart and Realtec boards and Virtua Racing's SVP chip. The chip's own 2 KiB ROM isn't included or needed: it only starts the chip, which here starts in the state that ROM is seen to leave. (A copy is used if one is given.) Pictures and sound match ares on the games checked. Not yet: the mouse, the TMSS. |
-| Mega CD | Not started |
-| 32X | Not started |
+| Mega Drive | Runs: 68000, Z80, VDP, YM2612, PSG, three- and six-button pads, save RAM, serial EEPROMs, the J-Cart and Realtec boards and the SVP chip. The chip's own 2 KiB ROM isn't included or needed: it only starts the chip, which here starts in the state that ROM is seen to leave. (A copy is used if one is given.) Pictures and sound match ares on the games checked. Not yet: the mouse. |
+| Mega CD | Runs, from CHD images and cue sheets, alone or with a cartridge that uses it (MSU-MD). Pictures and sound match ares on the discs checked. A data track stored as 2048-byte sectors gets its error detection and correction bytes back as the disc has them. MD+ cartridges play their tracks too. Not yet: backup RAM files. |
+| 32X | Runs: both SH-2s with their cache, timers, DMA and serial link, the frame buffer and the PWM sound. Pictures and sound match ares on the games checked. Not yet: 32X games on CD. |
 
 There is no frontend yet: `genrun` runs a game headless for the checks. A libretro core and the
 Armulators app come later, with save files and save states.
@@ -28,14 +28,14 @@ cmake --build build
 ## Checking against ares
 
 `tools/ref/build.sh` builds the references from ares at the commit the port was made from:
-`aresrun` (whole games), and `z80ref`, `m68kref`, `ymref` and `opnref` (the Z80, the 68000, the YM2413
-and the YM2612 alone).
+`aresrun` (whole games), and `z80ref`, `m68kref`, `sh2ref`, `ymref` and `opnref` (the Z80, the 68000,
+the SH-2, the YM2413 and the YM2612 alone).
 
 - `tools/gate.sh list [frames]` runs each game of a list in `aresrun` and `genrun` and compares
   every frame's picture and every sound chip's samples.
-- `z80fuzz seed count`, `m68kfuzz seed count`, `ymfuzz seed count` and `opnfuzz seed count` print
-  what `z80ref`, `m68kref`, `ymref` and `opnref` print for the same arguments: the processors on random
-  code and interrupts, the sound chips on random register writes.
+- `z80fuzz seed count`, `m68kfuzz seed count`, `sh2fuzz seed count`, `ymfuzz seed count` and
+  `opnfuzz seed count` print what the reference of the same name prints for the same arguments:
+  the processors on random code and interrupts, the sound chips on random register writes.
 - When a game differs, `PCLOG=file` makes both runners write how many instructions the Mega Drive's
   68000 ran in each frame with a hash of where they were, and `PCTRACE=file PCFRAME=n` every
   instruction of frame n, to find the first one that differs.

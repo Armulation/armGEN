@@ -66,6 +66,7 @@ void discClose(struct Disc* disc);
 // A sector's data as it is in ares's image: zeros where the disc has none.
 void discRead(struct Disc* disc, i32 lba, u8 data[2352]);
 // A sector's subchannel: twelve bytes for each of the channels P to W.
+void discMode1Parity(u8* sector);  // fills in bytes 2064 on of a 2352-byte Mode 1 sector
 const u8* discSubchannel(const struct Disc* disc, i32 lba);
 
 static inline bool discIndexValid(const struct DiscIndex* index) {

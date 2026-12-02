@@ -133,7 +133,7 @@ struct Mcd {
 	// the Mega Drive's Z80 is (md/apu.c): the registers as they were, the bus events already done
 	// skipped (reads answered from the log), and the one it stopped in gone on with.
 	struct M68000 start;
-	bool running, resetAfter;
+	bool running;
 	u32 done, at, stage;
 	u32 logged, logAt;
 	u16 log[128];
@@ -214,7 +214,7 @@ void mcdCddPower(void);
 bool mcdDiscRead(i32 sector, u8 data[2352]);  // a sector as it is on the disc; false if there is no disc
 
 // mcdcpu.c: the processor and its buses.
-void mcdWrite(unsigned upper, unsigned lower, u32 address, u16 data);  // its own bus, for the controller's DMA
+bool mcdWrite(unsigned upper, unsigned lower, u32 address, u16 data);  // its own bus, for the controller's DMA
 void mcdRun(void);                // until it is ahead of the main 68000
 void mcdPower(bool reset);
 void mcdLoad(const u8* bios, size_t size, struct Disc* disc);  // 128 KiB of BIOS; the disc may be NULL

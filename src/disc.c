@@ -661,6 +661,52 @@ void discClose(struct Disc* disc) {
 	free(disc);
 }
 
+// A Mode 1 sector's last 288 bytes (ECMA-130, 14.3 to 14.6 and annex A): a CRC of the 2064 bytes before
+// them, eight zeros, and two layers of Reed-Solomon parity over GF(2^8) that leave out the sync.
+
+static void parity(const u8* source, u32 majorCount, u32 minorCount, u32 majorStep, u32 minorStep, u8* dest) {
+	static u8 forward[256], backward[256];
+	if (!forward[1]) {
+		for (u32 n = 0; n < 256; ++n) {
+			u32 doubled = (n << 1) ^ (n & 0x80 ? 0x11d : 0);
+			forward[n] = (u8) doubled;
+			backward[n ^ doubled] = (u8) n;
+		}
+	}
+	u32 size = majorCount * minorCount;
+	for (u32 major = 0; major < majorCount; ++major) {
+		u32 index = (major >> 1) * majorStep + (major & 1);
+		u8 a = 0, b = 0;
+		for (u32 minor = 0; minor < minorCount; ++minor) {
+			u8 byte = source[index];
+			index += minorStep;
+			if (index >= size) {
+				index -= size;
+			}
+			a ^= byte;
+			b ^= byte;
+			a = forward[a];
+		}
+		a = backward[forward[a] ^ b];
+		dest[major] = a;
+		dest[major + majorCount] = a ^ b;
+	}
+}
+
+void discMode1Parity(u8* sector) {
+	u32 edc = 0;
+	for (u32 n = 0; n < 2064; ++n) {
+		edc ^= sector[n];
+		for (int bit = 0; bit < 8; ++bit) {
+			edc = edc >> 1 ^ (edc & 1 ? 0xd8018001 : 0);
+		}
+	}
+	sector[2064] = (u8) edc, sector[2065] = (u8) (edc >> 8), sector[2066] = (u8) (edc >> 16), sector[2067] = (u8) (edc >> 24);
+	memset(sector + 2068, 0, 8);
+	parity(sector + 12, 86, 24, 2, 86, sector + 2076);
+	parity(sector + 12, 52, 43, 86, 88, sector + 2248);
+}
+
 void discRead(struct Disc* disc, i32 lba, u8 data[2352]) {
 	memset(data, 0, 2352);
 	for (u32 t = 0; t < disc->trackCount; ++t) {
@@ -698,8 +744,8 @@ void discRead(struct Disc* disc, i32 lba, u8 data[2352]) {
 			} else if (track->type != 2) {
 				memcpy(data, raw, 2352);
 			} else {
-				// 2048 bytes a sector: ares rebuilds the sync, the header and the error correction.
-				// NOT DONE (the Reed-Solomon parity): the data is in place and the parity is left zero.
+				// 2048 bytes a sector: the sync, the header and the error detection and correction bytes are
+				// made again, as they are on the disc. (ares leaves the detection code zero.)
 				static const u8 sync[12] = {0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00};
 				memcpy(data, sync, 12);
 				u8 msf[3];
@@ -707,6 +753,7 @@ void discRead(struct Disc* disc, i32 lba, u8 data[2352]) {
 				data[12] = bcdEncode(msf[0]), data[13] = bcdEncode(msf[1]), data[14] = bcdEncode(msf[2]);
 				data[15] = 0x01;
 				memcpy(data + 16, raw, 2048);
+				discMode1Parity(data);
 			}
 			return;
 		}

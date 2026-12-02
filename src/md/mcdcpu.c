@@ -416,10 +416,9 @@ static bool busWrite(unsigned upper, unsigned lower, u32 address, u16 data) {
 	return true;
 }
 
-// For the CD controller's DMA, from inside a step. If word RAM is with the main 68000, ares waits here,
-// stepping the clocks again from inside the step; that isn't reproduced: the word is dropped.
-void mcdWrite(unsigned upper, unsigned lower, u32 address, u16 data) {
-	busWrite(upper, lower, address, data);
+// For the CD controller's DMA. False if word RAM is with the main 68000: the DMA waits for it.
+bool mcdWrite(unsigned upper, unsigned lower, u32 address, u16 data) {
+	return busWrite(upper, lower, address, data);
 }
 
 // The processor's bus events, run or skipped (see the top).
@@ -571,23 +570,15 @@ void mcdRun(void) {
 				m68kInstruction();
 			}
 			mcd.running = false;
-			if (mcd.resetAfter) {
-				mcd.resetAfter = false;
-				m68kPower();
-			}
 		}
 	}
 }
 
-// The processor reset by the main 68000. If it is part way through an instruction, ares resets its
-// registers there and then and the instruction goes on with them; here the instruction is finished
-// first and the registers are reset after it.
+// The processor reset by the main 68000. The reset line stops the chip where it is, so whatever was
+// left of the instruction under way isn't done. (ares resets the registers and lets it go on with them.)
 static void resetCpu(void) {
-	if (mcd.running) {
-		mcd.resetAfter = true;
-	} else {
-		m68kPower();
-	}
+	mcd.running = false;
+	m68kPower();
 	mcd.irq.reset.enable = 1;
 	mcdIrqRaise(&mcd.irq.reset);
 }
@@ -595,7 +586,6 @@ static void resetCpu(void) {
 void mcdPower(bool reset) {
 	threadFrequency(&mcd.thread, 12500000);
 	mcd.running = false;
-	mcd.resetAfter = false;
 	if (!reset) {
 		memset(&mcd.irq, 0, sizeof(mcd.irq));
 	}

@@ -155,7 +155,11 @@ void mcdCdcTransferDma(void) {
 		break;
 	case 7:  // word RAM
 		if (mcd.io.wramMode == 0) {
-			mcdWrite(1, 1, 0x080000 | (cdc.transfer.address & 0x3fffe), data);
+			// With word RAM in the main 68000's hands the transfer stops until it is handed back. (ares
+			// stops the whole processor for it; Genesis Plus GX halts the DMA, as here.)
+			if (!mcdWrite(1, 1, 0x080000 | (cdc.transfer.address & 0x3fffe), data)) {
+				return;
+			}
 		} else {
 			mcdWrite(1, 1, 0x0c0000 | (cdc.transfer.address & 0x1fffe), data);
 		}

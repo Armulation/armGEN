@@ -10,8 +10,8 @@ Each step ends with its part matching ares in `tools/gate.sh` or a test of its o
    **SG-1000** (ares's own small core, with the TMS9918) is done too; left: the SC-3000's keyboard
    and tape, and the arcade board.
 3. **Mega CD.** The second 68000, the CD drive and its controller, the graphics ASIC, PCM, CD
-   audio, backup RAM. Discs as cue/bin and CHD.
-4. **32X.** The two SH-2s, its VDP and PWM sound.
+   audio. Discs as cue sheets and CHD. Done; left: backup RAM files, subchannel files.
+4. **32X.** The two SH-2s, its frame buffer and PWM sound. Done; left: 32X games on CD.
 5. **Product.** A libretro core, the Armulators app, save states, run-ahead, rewind, netplay,
    achievements, options.
 6. **Speed.** Line and span renderers checked against the pixel ones, the sound chips batched,
