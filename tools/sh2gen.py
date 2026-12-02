@@ -25,7 +25,7 @@ for m in re.finditer(r'^auto SH2::(\w+)\((.*?)\) -> void \{(.*?)^\}', source, re
 		sys.exit('not understood: ' + name)
 	lines.append('static inline void sh%s(%s) {%s}\n' % (name, params or 'void', body))
 decoder = open(z + 'decoder.hpp').read()
-for name in set(re.findall(r'\b(?:op|br)\([^,]+, (\w+)', decoder)):
+for name in set(re.findall(r'\b(?:op|br)\((?:range\d+\([^)]*\)|[^,]+), (\w+)', decoder)):
 	if name not in names:
 		sys.exit('no instruction ' + name)
 lines.append('static void shExecute(u16 opcode)')
