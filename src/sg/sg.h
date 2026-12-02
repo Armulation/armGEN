@@ -1,0 +1,114 @@
+/* Copyright (c) 2004-2025 ares team, Near et al
+ * Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ * Ported from ares (ISC); see LICENSES/ISC-ares.txt. */
+#ifndef ARMGEN_SG_H
+#define ARMGEN_SG_H
+
+#include "../common.h"
+#include "../sn76489.h"
+#include "../z80.h"
+
+// Sega SG-1000, ares's (ares/sg, with its TMS9918). The Z80 drives; the VDP and the PSG each keep a
+// clock and are run when the Z80's passes theirs.
+
+enum { SG_NTSC, SG_PAL };
+enum { SG_UP = 1 << 0, SG_DOWN = 1 << 1, SG_LEFT = 1 << 2, SG_RIGHT = 1 << 3, SG_1 = 1 << 4, SG_2 = 1 << 5 };
+enum { SG_SCREEN_WIDTH = 284, SG_SCREEN_HEIGHT = 243 };
+enum { SG_BOARD_LINEAR, SG_BOARD_TAIWAN_A, SG_BOARD_TAIWAN_B };
+
+struct SgVdp {
+	// Where it is in its line: 0 at the start, 1 before pixel x, 2 after the pixels, 3 at the end.
+	u8 stage;
+	u32 x;
+	u8 vram[16384];
+	struct {
+		struct {
+			u8 nameTableAddress, colorTableAddress, patternTableAddress;
+		} io;
+		u8 color;
+	} background;
+	struct {
+		struct {
+			i32 x, y;
+			u8 pattern, color;
+		} objects[4];
+		struct {
+			u8 zoom, size, attributeTableAddress, patternTableAddress;
+			u8 overflowIndex, overflow, collision;
+		} io;
+		u8 color;
+	} sprite;
+	struct {
+		struct {
+			u8 displayEnable, externalSync, colorBackground, colorForeground;
+		} io;
+		i32 output;  // the line being drawn, as an offset into the canvas (-1: none yet)
+	} dac;
+	struct {
+		u8 enable, pending;
+	} irqFrame;
+	struct {
+		u16 vcounter;
+		u8 hcounter, controlLatch;
+		u16 controlValue;
+		u8 vramLatch, videoMode, vramMode;
+	} io;
+};
+
+struct Sg {
+	u8 region;
+	double colorburst;
+	struct Thread cpuThread, vdpThread, psgThread;
+
+	struct Z80 z80;
+	u8 ram[1024];
+	bool nmiLine, irqLine;
+
+	struct SgVdp vdp;
+	struct {
+		struct Sn76489 chip;
+		double volume[16];
+	} psg;
+
+	struct {
+		u8* rom;
+		u32 romSize, romMask;
+		u8 board;
+		u8* ram;
+		u32 ramSize, ramMask, ramEnd;
+	} cart;
+
+	struct {
+		u8 yHold, upLatch, downLatch, xHold, leftLatch, rightLatch;
+	} pad[2];
+	// What each pad holds down (SG_* bits), set by the frontend.
+	u8 pads[2];
+
+	// The picture, 284 by 243, each dot one of the TMS9918's sixteen colours (see sgColor).
+	u32* canvas;
+	u32* picture;
+	bool frame;
+
+	void (*psgSample)(double sample);
+};
+
+extern struct Sg sg;
+
+bool sgLoad(const u8* rom, size_t size, int region);
+void sgUnload(void);
+void sgPower(void);
+// Runs to the end of the instruction the frame ended in: sg.picture is it.
+void sgRunFrame(void);
+u32 sgColor(u32 index);  // 0x00rrggbb
+
+// vdp.c
+void sgVdpRun(void);
+void sgVdpPower(void);
+u8 sgVdpStatus(void);
+u8 sgVdpDataRead(void);
+void sgVdpDataWrite(u8 data);
+void sgVdpControl(u8 data);
+
+#endif

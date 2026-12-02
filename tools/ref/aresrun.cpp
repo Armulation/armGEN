@@ -20,6 +20,9 @@
 namespace ares::MasterSystem {
 auto load(Node::System&, string) -> bool;
 }
+namespace ares::SG1000 {
+auto load(Node::System&, string) -> bool;
+}
 namespace ares::MegaDrive {
 auto load(Node::System&, string) -> bool;
 }
@@ -63,7 +66,7 @@ struct Runner : ares::Platform {
   unsigned width = 284, rows = 243;
 
   auto pak(ares::Node::Object node) -> std::shared_ptr<vfs::directory> override {
-    if(node->name() == "Master System" || node->name() == "Game Gear" || node->name() == "Mega Drive") return system;
+    if(node->name() == "Master System" || node->name() == "Game Gear" || node->name() == "Mega Drive" || node->name() == "SG-1000") return system;
     if(node->name().endsWith("Cartridge")) return game->pak;
     return {};
   }
@@ -102,6 +105,8 @@ struct Runner : ares::Platform {
     if(!pressing) return false;
     unsigned phase = aresrunInputFrame % 240;
     if(phase >=  60 && phase <  66) return name == "Start" || name == "Pause";
+    if(phase >= 100 && phase < 106) return name == "X" || name == "Z";
+    if(phase >= 225 && phase < 231) return name == "Y" || name == "Mode";
     if(phase >= 120 && phase < 126) return name == "1" || name == "A";
     if(phase >= 150 && phase < 170) return name == "Right";
     if(phase >= 180 && phase < 186) return name == "2" || name == "B" || name == "C";
@@ -125,12 +130,12 @@ struct Runner : ares::Platform {
 auto nall::main(Arguments arguments) -> void {
   std::vector<string> args;
   for(auto& argument : arguments) args.push_back(argument);
-  if(args.size() != 3) { std::fprintf(stderr, "usage: aresrun ms|gg|md game frames\n"); std::exit(2); }
-  bool gg = args[0] == "gg", md = args[0] == "md";
+  if(args.size() != 3) { std::fprintf(stderr, "usage: aresrun ms|gg|md|sg game frames\n"); std::exit(2); }
+  bool gg = args[0] == "gg", md = args[0] == "md", sg = args[0] == "sg";
 
   Runner runner;
   ares::platform = &runner;
-  runner.game = mia::Medium::create(md ? "Mega Drive" : gg ? "Game Gear" : "Master System");
+  runner.game = mia::Medium::create(sg ? "SG-1000" : md ? "Mega Drive" : gg ? "Game Gear" : "Master System");
   if(!runner.game || runner.game->load(args[1]) != successful) { std::fprintf(stderr, "can't load the game\n"); std::exit(1); }
 
   //the first of NTSC-U, NTSC-J and PAL the game runs on, as ares's own frontend picks by default
@@ -139,15 +144,19 @@ auto nall::main(Arguments arguments) -> void {
   for(auto prefer : {"NTSC-U", "NTSC-J", "PAL"}) {
     if(!region) for(auto& have : nall::split_and_strip(regions, ",")) if(have == prefer) region = prefer;
   }
+  if(sg) region = "NTSC";  //ares's own default; its mia doesn't know SG-1000 games' regions
   if(auto forced = std::getenv("REGION")) region = forced;
-  if(md) std::printf("board=%s region=%s\n", runner.game->pak->attribute("board").data(), region.data());
+  if(md || sg) std::printf("board=%s region=%s\n", runner.game->pak->attribute("board").data(), region.data());
   else std::printf("board=%s region=%s (of %s) ms=%s\n", runner.game->pak->attribute("board").data(), region.data(), regions.data(),
     runner.game->pak->attribute("ms").data());
   runner.rows = region == "PAL" ? 288 : 243;
   if(md) runner.width = 1495, runner.rows = region == "PAL" ? 588 : 486;
+  if(sg) runner.rows = 243;
 
   ares::Node::System root;
-  if(md) {
+  if(sg) {
+    if(!ares::SG1000::load(root, {"[Sega] SG-1000 (", region, ")"})) std::exit(1);
+  } else if(md) {
     if(!ares::MegaDrive::load(root, {"[Sega] Mega Drive (", region, ")"})) std::exit(1);
   } else {
     if(!ares::MasterSystem::load(root, {gg ? "[Sega] Game Gear (" : "[Sega] Master System (", region, ")"})) std::exit(1);
@@ -157,7 +166,7 @@ auto nall::main(Arguments arguments) -> void {
   slot->connect();
   if(!cartridge || !cartridge->pak()) { std::fprintf(stderr, "the cartridge didn't connect\n"); std::exit(1); }
   for(const char* name : {"Controller Port 1", "Controller Port 2"}) {
-    if(auto port = root->find<ares::Node::Port>(name)) { port->allocate(md ? "Control Pad" : "Gamepad"); port->connect(); }
+    if(auto port = root->find<ares::Node::Port>(name)) { port->allocate(md ? (std::getenv("PAD") && string{std::getenv("PAD")} == "6" ? "Fighting Pad" : "Control Pad") : "Gamepad"); port->connect(); }
   }
   //no filters and no resampling: the samples come out as the chips made them
   for(auto& stream : root->find<ares::Node::Audio::Stream>()) {

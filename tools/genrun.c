@@ -11,6 +11,7 @@
 // PPMOUT (the last frame as a picture)
 #include "../src/md/md.h"
 #include "../src/ms/ms.h"
+#include "../src/sg/sg.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -102,6 +103,9 @@ static int megaDrive(const char* path, uint64_t count) {
 	}
 	md.psgSample = mdPsgSample;
 	md.opn2Sample = mdOpn2Sample;
+	// PAD=6: six-button pads.
+	bool const six = getenv("PAD") && !strcmp(getenv("PAD"), "6");
+	mdSetPads(six ? MD_PAD_FIGHTING : MD_PAD_CONTROL, six ? MD_PAD_FIGHTING : MD_PAD_CONTROL);
 	pcLog = getenv("PCLOG") ? fopen(getenv("PCLOG"), "w") : NULL;
 	pcTrace = getenv("PCTRACE") ? fopen(getenv("PCTRACE"), "w") : NULL;
 	if (pcLog || pcTrace) {
@@ -130,7 +134,8 @@ static int megaDrive(const char* path, uint64_t count) {
 		md.pads[0] = md.pads[1] = 0;
 		if (pressing) {
 			md.pads[0] = (phase >= 60 && phase < 66 ? MD_START : 0) | (phase >= 120 && phase < 126 ? MD_A : 0) | (phase >= 150 && phase < 170 ? MD_RIGHT : 0) |
-			             (phase >= 180 && phase < 186 ? MD_B | MD_C : 0) | (phase >= 200 && phase < 220 ? MD_DOWN : 0);
+			             (phase >= 180 && phase < 186 ? MD_B | MD_C : 0) | (phase >= 200 && phase < 220 ? MD_DOWN : 0) |
+			             (phase >= 100 && phase < 106 ? MD_X | MD_Z : 0) | (phase >= 225 && phase < 231 ? MD_Y | MD_MODE : 0);
 		}
 		pcTracing = pcTrace && frame + 1 == strtoull(getenv("PCFRAME"), NULL, 10);
 		mdRunFrame();
@@ -170,10 +175,81 @@ static int megaDrive(const char* path, uint64_t count) {
 	return 0;
 }
 
+static void sgPsgSample(double value) {
+	sample(psgOut, value);
+	++psgSamples;
+}
+
+static int sg1000(const char* path, uint64_t count) {
+	FILE* file = fopen(path, "rb");
+	if (!file) {
+		fprintf(stderr, "can't open %s\n", path);
+		return 1;
+	}
+	static u8 rom[4 << 20];
+	size_t const size = fread(rom, 1, sizeof(rom), file);
+	fclose(file);
+	sg.psgSample = sgPsgSample;
+	if (!sgLoad(rom, size, getenv("REGION") && !strcmp(getenv("REGION"), "PAL") ? SG_PAL : SG_NTSC)) {
+		fprintf(stderr, "can't load the game\n");
+		return 1;
+	}
+	static const char* const boards[] = { "Linear", "Taiwan-A", "Taiwan-B" };
+	printf("board=%s region=%s\n", boards[sg.cart.board], sg.region == SG_PAL ? "PAL" : "NTSC");
+	FILE* frameLog = getenv("FRAMELOG") ? fopen(getenv("FRAMELOG"), "w") : NULL;
+	if (getenv("AUDIOOUT")) {
+		char out[4096];
+		snprintf(out, sizeof(out), "%s.PSG", getenv("AUDIOOUT"));
+		psgOut = fopen(out, "wb");
+	}
+	bool const pressing = getenv("INPUT") != NULL;
+	size_t const pixels = (size_t) SG_SCREEN_WIDTH * SG_SCREEN_HEIGHT;
+	uint64_t videoHash = 0;
+	for (uint64_t frame = 0; frame < count; ++frame) {
+		// 1, Right, 2 and Down in turn, every four seconds.
+		unsigned const phase = (unsigned) (frame % 240);
+		sg.pads[0] = sg.pads[1] = 0;
+		if (pressing) {
+			sg.pads[0] = (u8) ((phase >= 120 && phase < 126 ? SG_1 : 0) | (phase >= 150 && phase < 170 ? SG_RIGHT : 0) |
+			                   (phase >= 180 && phase < 186 ? SG_2 : 0) | (phase >= 200 && phase < 220 ? SG_DOWN : 0));
+		}
+		sgRunFrame();
+		videoHash = fnv(14695981039346656037ull, sg.picture, pixels * sizeof(u32));
+		if (frameLog) {
+			fprintf(frameLog, "%llu %016llx\n", (unsigned long long) (frame + 1), (unsigned long long) videoHash);
+		}
+		if (getenv("RAWOUT") && frame + 1 == strtoull(getenv("RAWFRAME"), NULL, 10)) {
+			FILE* out = fopen(getenv("RAWOUT"), "wb");
+			if (out) {
+				fwrite(sg.picture, sizeof(u32), pixels, out);
+				fclose(out);
+			}
+		}
+	}
+	if (getenv("PPMOUT")) {
+		FILE* out = fopen(getenv("PPMOUT"), "wb");
+		if (out) {
+			fprintf(out, "P6 %d %d 255\n", SG_SCREEN_WIDTH, SG_SCREEN_HEIGHT);
+			for (size_t n = 0; n < pixels; ++n) {
+				u32 const c = sgColor(sg.picture[n]);
+				u8 const rgb[3] = { (u8) (c >> 16), (u8) (c >> 8), (u8) c };
+				fwrite(rgb, 1, 3, out);
+			}
+			fclose(out);
+		}
+	}
+	printf("frames=%llu video=%016llx audio=%016llx PSG=%llu\n", (unsigned long long) count, (unsigned long long) videoHash,
+	       (unsigned long long) audioHash, (unsigned long long) psgSamples);
+	return 0;
+}
+
 int main(int argc, char** argv) {
 	if (argc != 4) {
-		fprintf(stderr, "usage: genrun ms|gg|md game frames\n");
+		fprintf(stderr, "usage: genrun ms|gg|md|sg game frames\n");
 		return 2;
+	}
+	if (!strcmp(argv[1], "sg")) {
+		return sg1000(argv[2], strtoull(argv[3], NULL, 10));
 	}
 	if (!strcmp(argv[1], "md")) {
 		return megaDrive(argv[2], strtoull(argv[3], NULL, 10));

@@ -10,13 +10,13 @@ checked against ares itself, frame by frame and sample by sample.
 | System | State |
 |---|---|
 | Master System, Game Gear | Runs. Pictures and sound match ares on the games checked. |
-| SG-1000 | Not started |
-| Mega Drive | The 68000 is done and matches ares's; the rest not started |
+| SG-1000 | Runs. Pictures and sound match ares on the cartridge games checked. |
+| Mega Drive | Runs: 68000, Z80, VDP, YM2612, PSG, three- and six-button pads, save RAM, serial EEPROMs, J-Cart and Realtec boards. Pictures and sound match ares on the games checked. Not yet: Virtua Racing's SVP chip, the Game Genie, the mouse, the TMSS. |
 | Mega CD | Not started |
 | 32X | Not started |
 
 There is no frontend yet: `genrun` runs a game headless for the checks. A libretro core and the
-Armulators app come after the Mega Drive.
+Armulators app come later, with save files and save states.
 
 ## Building
 
@@ -28,13 +28,17 @@ cmake --build build
 ## Checking against ares
 
 `tools/ref/build.sh` builds the references from ares at the commit the port was made from:
-`aresrun` (whole games), and `z80ref`, `m68kref` and `ymref` (the Z80, the 68000 and the YM2413 alone).
+`aresrun` (whole games), and `z80ref`, `m68kref`, `ymref` and `opnref` (the Z80, the 68000, the YM2413
+and the YM2612 alone).
 
 - `tools/gate.sh list [frames]` runs each game of a list in `aresrun` and `genrun` and compares
   every frame's picture and every sound chip's samples.
-- `z80fuzz seed count`, `m68kfuzz seed count` and `ymfuzz seed count` print what `z80ref`, `m68kref`
-  and `ymref` print for the same arguments: the processors on random code and interrupts, the YM2413
-  on random register writes.
+- `z80fuzz seed count`, `m68kfuzz seed count`, `ymfuzz seed count` and `opnfuzz seed count` print
+  what `z80ref`, `m68kref`, `ymref` and `opnref` print for the same arguments: the processors on random
+  code and interrupts, the sound chips on random register writes.
+- When a game differs, `PCLOG=file` makes both runners write how many instructions the Mega Drive's
+  68000 ran in each frame with a hash of where they were, and `PCTRACE=file PCFRAME=n` every
+  instruction of frame n, to find the first one that differs.
 
 ## Licence
 

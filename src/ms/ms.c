@@ -373,6 +373,8 @@ void msFrameEvent(void) {
 	u32* shown = ms.canvas;
 	ms.canvas = ms.picture;
 	ms.picture = shown;
+	// ares's screen clears a picture once it has been shown, so a frame is drawn on a blank one.
+	memset(ms.canvas, 0, sizeof(u32) * MS_SCREEN_WIDTH * (size_t) msScreenHeight());
 	controlsPoll();
 	struct Thread* threads[4] = { &ms.cpuThread, &ms.vdpThread, &ms.psgThread, &ms.opllThread };
 	unsigned const count = ms.hasOpll ? 4 : 3;

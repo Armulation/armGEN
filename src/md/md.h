@@ -29,6 +29,7 @@ enum {
 	MD_X = 1 << 8, MD_Y = 1 << 9, MD_Z = 1 << 10, MD_MODE = 1 << 11,
 };
 enum { MD_SCREEN_WIDTH = 1495 };
+enum { MD_PAD_NONE, MD_PAD_CONTROL, MD_PAD_FIGHTING };  // three buttons; six
 
 struct MdPixel {
 	u8 color, priority, backdrop;
@@ -190,9 +191,11 @@ struct MdVdp {
 
 struct MdPort {
 	u8 control, dataLatch, dataLines, serialControl, serialTxBuffer, serialRxBuffer;
-	// The pad plugged in: 0 none, 1 Control Pad.
-	u8 device;
+	u8 device;  // MD_PAD_*
 	u8 select, yHold, upLatch, downLatch, xHold, leftLatch, rightLatch;
+	// The six-button pad's: which read of the sequence it is at, and the microseconds left before it starts over.
+	u8 counter;
+	u32 timeout;
 };
 
 struct MdCart {
@@ -221,6 +224,10 @@ struct Md {
 	u8 region;
 	double frequency;
 	struct Thread cpuThread, apuThread, opn2Thread, vdpThread, psgThread;
+	struct Thread padThread[2];  // a six-button pad keeps time
+	// Every part that keeps time, in the order ares's scheduler has them after the cartridge (which is 0).
+	struct Thread* threads[7];
+	u32 threadCount;
 	u8 active;
 	struct {
 		u32 acquired;
@@ -292,6 +299,7 @@ extern struct Md md;
 
 // md.c
 bool mdLoad(const u8* rom, size_t size, const char* name, int region);  // region: MD_* or -1 to pick
+void mdSetPads(int first, int second);  // MD_PAD_*: the pads games loaded from now on find plugged in
 void mdUnload(void);
 void mdPower(bool reset);
 // Runs to the end of the instruction a frame ended in (or returns at once with a frame that ended in

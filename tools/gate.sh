@@ -1,7 +1,7 @@
 #!/bin/bash
 # gate.sh list [frames]: each game of the list in ares (aresrun) and here (genrun), buttons pressed on
 # a schedule: every frame's picture and every sound chip's samples compared. A line of the list is
-# "ms|gg|md <path to a game, or a .zip of one>". ARESRUN and GENRUN name the two programs,
+# "ms|gg|md|sg <path to a game, or a .zip of one>". ARESRUN and GENRUN name the two programs,
 # OUT where the work goes (default /tmp/armgen-gate), JOBS how many games run at once (default 4).
 # Zips are unpacked into OUT, never beside the game.
 here=$(cd "$(dirname "$0")" && pwd); frames=${2:-1800}; out=${OUT:-/tmp/armgen-gate}; mkdir -p "$out"
@@ -10,7 +10,7 @@ one() {
 	local system=${1%% *} path=${1#* } n w game r a
 	n=$(basename "$path" | tr -cd 'A-Za-z0-9' | cut -c1-40)-$(echo "$path" | md5sum | cut -c1-6); w=$out/$n; mkdir -p "$w/rom"
 	case $path in
-	*.zip) unzip -o -q "$path" -d "$w/rom"; game=$(find "$w/rom" -type f \( -iname '*.sms' -o -iname '*.gg' -o -iname '*.md' -o -iname '*.gen' -o -iname '*.bin' \) | head -1);;
+	*.zip) unzip -o -q "$path" -d "$w/rom"; game=$(find "$w/rom" -type f \( -iname '*.sms' -o -iname '*.gg' -o -iname '*.sg' -o -iname '*.sc' -o -iname '*.md' -o -iname '*.gen' -o -iname '*.bin' \) | head -1);;
 	*) game=$path;;
 	esac
 	(cd "$w" && INPUT=1 FRAMELOG=$w/a.f AUDIOOUT=$w/a timeout 900 "$aresrun" $system "$game" $frames > "$w/a.out" 2>&1)

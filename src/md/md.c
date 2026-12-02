@@ -35,6 +35,18 @@ static void opn2Run(void) {
 	}
 }
 
+// A six-button pad's timer: a microsecond at a time.
+static void padRun(int n) {
+	do {
+		if (md.ports[n].timeout) {
+			if (!--md.ports[n].timeout) {
+				md.ports[n].counter = 0;
+			}
+		}
+		md.padThread[n].clock += md.padThread[n].scalar;
+	} while (!(md.cpuThread.clock < md.padThread[n].clock));
+}
+
 static inline void cpuStep(u32 clocks) {
 	clocks += (u32) (md.cpu.state.stolenMcycles / 7);
 	md.cpu.state.stolenMcycles -= md.cpu.state.stolenMcycles / 7 * 7;
@@ -58,6 +70,11 @@ void mdCpuWait(u32 clocks) {
 	}
 	if (md.cpu.cyclesUntilFullSync <= 0) {
 		md.cpu.cyclesUntilFullSync = md.cpu.minCyclesBetweenSyncs;
+		for (int n = 0; n < 2; ++n) {
+			if (md.ports[n].device == MD_PAD_FIGHTING && md.padThread[n].clock < md.cpuThread.clock) {
+				padRun(n);
+			}
+		}
 		if (md.psgThread.clock < md.cpuThread.clock) {
 			mdPsgRun();
 		}
@@ -242,14 +259,34 @@ static void padPoll(struct MdPort* port, u32 held) {
 
 static u8 padRead(const struct MdPort* port, u32 held) {
 	u8 data = 0;
+	u8 const counter = port->device == MD_PAD_FIGHTING ? port->counter : 0;
 	if (port->select == 0) {
-		data |= (u8) (port->upLatch << 0 | port->downLatch << 1 | 3 << 2);
+		if (counter == 0 || counter == 1 || counter == 4) {
+			data |= (u8) (port->upLatch << 0 | port->downLatch << 1 | 3 << 2);
+		}
+		if (counter == 2) {
+			data |= 15;  // how a game tells there are six buttons
+		}
 		data |= (u8) (!!(held & MD_A) << 4 | !!(held & MD_START) << 5);
 	} else {
-		data |= (u8) (port->upLatch << 0 | port->downLatch << 1 | port->leftLatch << 2 | port->rightLatch << 3);
+		if (counter == 3) {
+			data |= (u8) (!!(held & MD_Z) << 0 | !!(held & MD_Y) << 1 | !!(held & MD_X) << 2 | !!(held & MD_MODE) << 3);
+		} else if (counter <= 4) {
+			data |= (u8) (port->upLatch << 0 | port->downLatch << 1 | port->leftLatch << 2 | port->rightLatch << 3);
+		}
 		data |= (u8) (!!(held & MD_B) << 4 | !!(held & MD_C) << 5);
 	}
 	return ~data & 0x3f;
+}
+
+static void padWrite(struct MdPort* port, u8 data) {
+	if (port->device == MD_PAD_FIGHTING && !port->select && BIT(data, 6)) {
+		if (port->counter < 4) {
+			++port->counter;
+		}
+		port->timeout = 1600;  // about 1.6 ms
+	}
+	port->select = BIT(data, 6);
 }
 
 static void portUpdate(unsigned n) {
@@ -264,7 +301,7 @@ static void portUpdate(unsigned n) {
 	port->dataLines = (u8) ((inputData & inputMask) | (port->dataLines & ~inputMask));
 	port->dataLines = (u8) ((port->dataLatch & outputMask) | (port->dataLines & ~outputMask));
 	if (port->device && prevLines != port->dataLines) {
-		port->select = BIT(port->dataLines, 6);
+		padWrite(port, port->dataLines);
 	}
 }
 
@@ -587,12 +624,23 @@ void mdPower(bool reset) {
 		}
 	}
 
-	// Each part's clock starts at its place in ares's scheduler (the cartridge's is first).
-	md.cpuThread.clock = 1;
-	md.apuThread.clock = 2;
-	md.opn2Thread.clock = 3;
-	md.vdpThread.clock = 4;
-	md.psgThread.clock = 5;
+	// Each part's clock starts at its place in ares's scheduler: the cartridge's is first, then the timers
+	// of any six-button pads (made when they are plugged in, before the power is on).
+	md.threadCount = 0;
+	for (int n = 0; n < 2; ++n) {
+		if (md.ports[n].device == MD_PAD_FIGHTING) {
+			threadFrequency(&md.padThread[n], 1000000);
+			md.threads[md.threadCount++] = &md.padThread[n];
+		}
+	}
+	md.threads[md.threadCount++] = &md.cpuThread;
+	md.threads[md.threadCount++] = &md.apuThread;
+	md.threads[md.threadCount++] = &md.opn2Thread;
+	md.threads[md.threadCount++] = &md.vdpThread;
+	md.threads[md.threadCount++] = &md.psgThread;
+	for (u32 n = 0; n < md.threadCount; ++n) {
+		md.threads[n]->clock = n + 1;
+	}
 	md.active = MD_ACTIVE_CPU;
 }
 
@@ -775,6 +823,13 @@ static void identifyStorage(u8* rom, size_t* length) {
 	}
 }
 
+static int padTypes[2] = {MD_PAD_CONTROL, MD_PAD_CONTROL};
+
+void mdSetPads(int first, int second) {
+	padTypes[0] = first;
+	padTypes[1] = second;
+}
+
 static u32 roundUp(u32 size) {
 	u32 rounded = 1;
 	while (rounded < size) {
@@ -821,7 +876,8 @@ bool mdLoad(const u8* rom, size_t size, const char* name, int region) {
 	md.rows = (md.region == MD_PAL ? 294 : 243) * 2;
 	md.canvas = calloc(MD_SCREEN_WIDTH * md.rows, sizeof(u32));
 	md.picture = calloc(MD_SCREEN_WIDTH * md.rows, sizeof(u32));
-	md.ports[0].device = md.ports[1].device = 1;
+	md.ports[0].device = (u8) padTypes[0];
+	md.ports[1].device = (u8) padTypes[1];
 	md.ports[0].select = md.ports[1].select = 1;
 	mdPower(false);
 	return true;
