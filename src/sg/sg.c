@@ -5,6 +5,7 @@
  * Ported from ares (ISC); see LICENSES/ISC-ares.txt. */
 #include "sg.h"
 
+#include "../memory.h"
 #include "../sha256.h"
 
 #include <math.h>
@@ -241,44 +242,6 @@ static const struct {
 } sgGames[] = {
 #include "games.inc"
 };
-
-// ares's mirror(): where an address past a memory's size lands in it.
-static u32 mirror(u32 address, u32 size) {
-	if (size == 0) {
-		return 0;
-	}
-	u32 base = 0, mask = 1u << 31;
-	while (address >= size) {
-		while (!(address & mask)) {
-			mask >>= 1;
-		}
-		address -= mask;
-		if (size > mask) {
-			size -= mask;
-			base += mask;
-		}
-		mask >>= 1;
-	}
-	return base + address;
-}
-
-// A memory of ares's: room for a power of two, the rest filled with copies of what there is.
-static u8* memoryMake(const u8* data, u32 size, u32* mask) {
-	u32 rounded = 1;
-	while (rounded < size) {
-		rounded <<= 1;
-	}
-	u8* memory = malloc(rounded);
-	memset(memory, 0xff, rounded);
-	if (data) {
-		memcpy(memory, data, size);
-	}
-	for (u32 address = size; address < rounded; ++address) {
-		memory[address] = memory[mirror(address, size)];
-	}
-	*mask = rounded - 1;
-	return memory;
-}
 
 bool sgLoad(const u8* rom, size_t size, int region) {
 	void (*psgSample)(double) = sg.psgSample;

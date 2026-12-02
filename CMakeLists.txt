@@ -8,7 +8,7 @@ endif()
 add_compile_options(-Wall -Wextra)
 
 # The emulator: the chips the consoles share, then each console.
-add_library(armgen STATIC src/sha256.c src/sn76489.c src/m24c.c src/ym2413.c src/ym2612.c src/ms/ms.c src/ms/vdp.c src/ms/cart.c src/md/md.c src/md/vdp.c src/md/apu.c src/sg/sg.c src/sg/vdp.c)
+add_library(armgen STATIC src/memory.c src/sha256.c src/sn76489.c src/m24c.c src/ym2413.c src/ym2612.c src/ms/ms.c src/ms/vdp.c src/ms/cart.c src/md/md.c src/md/vdp.c src/md/apu.c src/sg/sg.c src/sg/vdp.c)
 target_include_directories(armgen PUBLIC src)
 target_link_libraries(armgen m)
 

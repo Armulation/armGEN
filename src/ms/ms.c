@@ -5,6 +5,7 @@
  * Ported from ares (ISC); see LICENSES/ISC-ares.txt. */
 #include "ms.h"
 
+#include "../memory.h"
 #include "../sha256.h"
 
 #include <math.h>
@@ -513,47 +514,6 @@ void msIdentify(const u8* rom, size_t size, bool gameGear, bool smsExtension, st
 
 int msRegion(u8 regions) {
 	return regions & 1 << MS_NTSC_U ? MS_NTSC_U : regions & 1 << MS_NTSC_J ? MS_NTSC_J : MS_PAL;
-}
-
-// ares's mirror(): where an address past a memory's size lands in it.
-static u32 mirror(u32 address, u32 size) {
-	if (size == 0) {
-		return 0;
-	}
-	u32 base = 0, mask = 1u << 31;
-	while (address >= size) {
-		while (!(address & mask)) {
-			mask >>= 1;
-		}
-		address -= mask;
-		if (size > mask) {
-			size -= mask;
-			base += mask;
-		}
-		mask >>= 1;
-	}
-	return base + address;
-}
-
-// A memory of ares's: its size rounded up to a power of two, the rest mirrored.
-static u8* memoryMake(const u8* data, u32 size, u32* mask) {
-	u32 rounded = 1;
-	while (rounded < size) {
-		rounded <<= 1;
-	}
-	u8* memory = malloc(rounded);
-	if (!memory) {
-		return NULL;
-	}
-	memset(memory, 0xff, rounded);
-	if (data) {
-		memcpy(memory, data, size);
-	}
-	for (u32 address = size; address < rounded; ++address) {
-		memory[address] = memory[mirror(address, size)];
-	}
-	*mask = rounded - 1;
-	return memory;
 }
 
 void msUnload(void) {
