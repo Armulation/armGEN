@@ -14,7 +14,7 @@ if [ ! -d "$ares/.git" ]; then
 fi
 mkdir -p "$out/ares"
 git -C "$ares" archive "$commit" | tar -x -C "$out/ares"
-cp "$here/aresrun.cpp" "$here/z80ref.cpp" "$here/ymref.cpp" "$here/../../tests/z80bus.h" "$out/ares/"
+cp "$here/aresrun.cpp" "$here/z80ref.cpp" "$here/ymref.cpp" "$here/m68kref.cpp" "$here/../../tests/z80bus.h" "$here/../../tests/m68kbus.h" "$out/ares/"
 cd "$out/ares"
 sed -i 's|^auto CPU::main() -> void {$|extern "C" void aresrunInstruction();\nauto CPU::main() -> void {\n  aresrunInstruction();|' ares/ms/cpu/cpu.cpp
 grep -q aresrunInstruction ares/ms/cpu/cpu.cpp
@@ -27,13 +27,16 @@ target_link_libraries(aresrun PRIVATE ares mia ares::nall)
 add_executable(z80ref z80ref.cpp)
 target_include_directories(z80ref PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/ares)
 target_link_libraries(z80ref PRIVATE ares ares::nall)
+add_executable(m68kref m68kref.cpp)
+target_include_directories(m68kref PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/ares)
+target_link_libraries(m68kref PRIVATE ares ares::nall)
 add_executable(ymref ymref.cpp)
 target_include_directories(ymref PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/ares)
 target_link_libraries(ymref PRIVATE ares ares::nall)
 CMAKE
 cmake -S . -B ../b -DCMAKE_BUILD_TYPE=Release -DARES_CORES="ms;md" -DARES_ENABLE_CHD=OFF -DARES_ENABLE_LIBRASHADER=OFF > ../configure.log 2>&1
-cmake --build ../b --target aresrun z80ref ymref -j"${JOBS:-4}"
+cmake --build ../b --target aresrun z80ref ymref m68kref -j"${JOBS:-4}"
 # mia wants a game database to exist. An empty one leaves every game to mia's own tables, as this core reads them.
 mkdir -p ../b/Database
 for system in "Master System" "Game Gear" "Mega Drive" "Mega CD" "Mega 32X" "SG-1000"; do : > "../b/Database/$system.bml"; done
-echo "$out/b/aresrun $out/b/z80ref $out/b/ymref"
+echo "$out/b/aresrun $out/b/z80ref $out/b/ymref $out/b/m68kref"

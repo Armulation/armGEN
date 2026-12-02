@@ -18,5 +18,6 @@ target_link_libraries(genrun armgen)
 
 # Each chip alone on random input, to compare with ares's own (tools/ref).
 add_executable(z80fuzz tests/z80fuzz.c)
+add_executable(m68kfuzz tests/m68kfuzz.c)
 add_executable(ymfuzz tests/ymfuzz.c src/ym2413.c)
 target_link_libraries(ymfuzz m)
