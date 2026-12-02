@@ -70,6 +70,21 @@ static void mdOpn2Sample(double left, double right) {
 static const char* const regionNames[] = { "NTSC-J", "NTSC-U", "PAL" };
 static const char* const boardNames[] = { "", "Sega", "Codemasters", "Korea", "Zemina", "Zemina_Nemesis", "Janggun", "Hicom", "pak4", "Hap2000", "K188in1" };
 
+// PCLOG and PCTRACE, as tools/ref/aresrun.cpp has them.
+static FILE* pcLog;
+static FILE* pcTrace;
+static uint64_t pcCount, pcHash = 14695981039346656037ull;
+static bool pcTracing;
+
+static void mdTrace(u32 pc, u32 extra) {
+	pcCount++;
+	pcHash = (pcHash ^ pc) * 1099511628211ull;
+	pcHash = (pcHash ^ extra) * 1099511628211ull;
+	if (pcTracing) {
+		fprintf(pcTrace, "%06x %08x\n", pc, extra);
+	}
+}
+
 static int megaDrive(const char* path, uint64_t count) {
 	FILE* file = fopen(path, "rb");
 	if (!file) {
@@ -87,6 +102,11 @@ static int megaDrive(const char* path, uint64_t count) {
 	}
 	md.psgSample = mdPsgSample;
 	md.opn2Sample = mdOpn2Sample;
+	pcLog = getenv("PCLOG") ? fopen(getenv("PCLOG"), "w") : NULL;
+	pcTrace = getenv("PCTRACE") ? fopen(getenv("PCTRACE"), "w") : NULL;
+	if (pcLog || pcTrace) {
+		md.trace = mdTrace;
+	}
 	const char* name = strrchr(path, '/') ? strrchr(path, '/') + 1 : path;
 	if (!mdLoad(rom, size, name, region)) {
 		fprintf(stderr, "can't load the game\n");
@@ -112,15 +132,20 @@ static int megaDrive(const char* path, uint64_t count) {
 			md.pads[0] = (phase >= 60 && phase < 66 ? MD_START : 0) | (phase >= 120 && phase < 126 ? MD_A : 0) | (phase >= 150 && phase < 170 ? MD_RIGHT : 0) |
 			             (phase >= 180 && phase < 186 ? MD_B | MD_C : 0) | (phase >= 200 && phase < 220 ? MD_DOWN : 0);
 		}
+		pcTracing = pcTrace && frame + 1 == strtoull(getenv("PCFRAME"), NULL, 10);
 		mdRunFrame();
-		videoHash = fnv(14695981039346656037ull, md.picture, pixels * sizeof(u32));
+		if (pcLog) {
+			fprintf(pcLog, "%llu %llu %016llx\n", (unsigned long long) (frame + 1), (unsigned long long) pcCount, (unsigned long long) pcHash);
+		}
+		pcCount = 0, pcHash = 14695981039346656037ull;
+		videoHash = fnv(14695981039346656037ull, md.shown, pixels * sizeof(u32));
 		if (frameLog) {
 			fprintf(frameLog, "%llu %016llx\n", (unsigned long long) (frame + 1), (unsigned long long) videoHash);
 		}
 		if (getenv("RAWOUT") && frame + 1 == strtoull(getenv("RAWFRAME"), NULL, 10)) {
 			FILE* out = fopen(getenv("RAWOUT"), "wb");
 			if (out) {
-				fwrite(md.picture, sizeof(u32), pixels, out);
+				fwrite(md.shown, sizeof(u32), pixels, out);
 				fclose(out);
 			}
 		}
@@ -132,7 +157,7 @@ static int megaDrive(const char* path, uint64_t count) {
 			fprintf(out, "P6 %d %d 255\n", MD_SCREEN_WIDTH / 5, (int) md.rows / 2);
 			for (u32 y = 0; y < md.rows / 2; ++y) {
 				for (u32 x = 0; x < MD_SCREEN_WIDTH / 5; ++x) {
-					u32 const c = mdColor(md.picture[y * 2 * MD_SCREEN_WIDTH + x * 5]);
+					u32 const c = mdColor(md.shown[y * 2 * MD_SCREEN_WIDTH + x * 5]);
 					u8 const rgb[3] = { (u8) (c >> 16), (u8) (c >> 8), (u8) c };
 					fwrite(rgb, 1, 3, out);
 				}

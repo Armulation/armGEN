@@ -262,11 +262,18 @@ struct Md {
 	u32 rows;
 	u32* canvas;   // being drawn
 	u32* picture;  // the frame last finished
-	bool frame;
+	u32* shown;    // the frame mdRunFrame returned with
+	// Frames finished and not yet returned. The 68000 can sit in one instruction (held off the bus by a
+	// long DMA) while more than one goes by; those before the last are kept in "held".
+	u32 pending;
+	u32** held;
+	u32 heldCount, heldAt, heldCapacity;
 
 	// What each pad holds down (MD_* bits), set by the frontend.
 	u32 pads[2];
 
+	// For the tools: called before each of the 68000's instructions (with its PC and a mix of its state).
+	void (*trace)(u32 pc, u32 extra);
 	void (*psgSample)(double sample);
 	void (*opn2Sample)(double left, double right);
 };
@@ -277,6 +284,8 @@ extern struct Md md;
 bool mdLoad(const u8* rom, size_t size, const char* name, int region);  // region: MD_* or -1 to pick
 void mdUnload(void);
 void mdPower(bool reset);
+// Runs to the end of the instruction a frame ended in (or returns at once with a frame that ended in
+// the same instruction as the one before): md.shown is the frame.
 void mdRunFrame(void);
 void mdCpuWait(u32 clocks);
 u16 mdBusRead(unsigned upper, unsigned lower, u32 address, u16 data);

@@ -17,7 +17,7 @@ git -C "$ares" archive "$commit" | tar -x -C "$out/ares"
 cp "$here/aresrun.cpp" "$here/z80ref.cpp" "$here/ymref.cpp" "$here/m68kref.cpp" "$here/opnref.cpp" "$here/../../tests/z80bus.h" "$here/../../tests/m68kbus.h" "$out/ares/"
 cd "$out/ares"
 sed -i 's|^auto CPU::main() -> void {$|extern "C" void aresrunInstruction();\nauto CPU::main() -> void {\n  aresrunInstruction();|' ares/ms/cpu/cpu.cpp
-sed -i 's|^auto CPU::main() -> void {$|extern "C" void aresrunInstruction();\nauto CPU::main() -> void {\n  aresrunInstruction();|' ares/md/cpu/cpu.cpp
+sed -i 's|^auto CPU::main() -> void {$|extern "C" void aresrunInstruction();\nextern "C" void aresrunPC(unsigned, unsigned) __attribute__((weak));\nauto CPU::main() -> void {\n  aresrunInstruction();\n  if(aresrunPC) aresrunPC(r.pc, r.d[0] ^ r.a[7] ^ r.irc << 16 ^ state.interruptPending << 8);|' ares/md/cpu/cpu.cpp
 grep -q aresrunInstruction ares/ms/cpu/cpu.cpp
 sed -i -e '/^add_subdirectory(ruby)$/d' -e '/^add_subdirectory(hiro)$/d' -e '/^add_subdirectory(desktop-ui)$/d' -e '/^return()$/d' CMakeLists.txt
 cat >> CMakeLists.txt <<'CMAKE'

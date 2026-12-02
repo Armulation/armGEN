@@ -6,6 +6,7 @@
 #include "md.h"
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 // Yamaha YM7101, ares's (ares/md/vdp), with the SN76489 inside it.
@@ -1169,10 +1170,21 @@ static inline void tickEnd(bool wide, bool refresh) {
 }
 
 static void frame(void) {
+	if (md.pending) {
+		// The frame before hasn't been returned yet: kept aside, since its buffer is drawn on next.
+		if (md.heldAt == md.heldCount) {
+			md.heldAt = md.heldCount = 0;
+		}
+		if (md.heldCount == md.heldCapacity) {
+			md.held = realloc(md.held, sizeof(u32*) * ++md.heldCapacity);
+			md.held[md.heldCount] = malloc(sizeof(u32) * MD_SCREEN_WIDTH * md.rows);
+		}
+		memcpy(md.held[md.heldCount++], md.picture, sizeof(u32) * MD_SCREEN_WIDTH * md.rows);
+	}
 	u32* swapped = md.canvas;
 	md.canvas = md.picture;
 	md.picture = swapped;
-	md.frame = true;
+	md.pending++;
 	// As ares's scheduler does when it leaves for a frame: every clock back by the one furthest behind.
 	u64 reduce = md.cpuThread.clock - 1;
 	struct Thread* threads[5] = {&md.cpuThread, &md.apuThread, &md.opn2Thread, &md.vdpThread, &md.psgThread};

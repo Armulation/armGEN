@@ -29,6 +29,22 @@ auto load(Node::System&, string) -> bool;
 uint64_t aresrunInputFrame = 0, aresrunFrames = 0;
 extern "C" void aresrunInstruction() { aresrunInputFrame = aresrunFrames; }
 
+// PCLOG=file: for each frame, how many instructions the main CPU ran in it and a hash of where they were;
+// PCTRACE=file PCFRAME=n: every one of frame n's. (build.sh puts the call in the Mega Drive's CPU.)
+static FILE* pcLog = nullptr;
+static FILE* pcTrace = nullptr;
+static uint64_t pcFrame = 0, pcCount = 0, pcHash = 14695981039346656037ull, pcTraceFrame = ~0ull;
+extern "C" void aresrunPC(unsigned pc, unsigned extra) {
+  if(pcFrame != aresrunFrames) {
+    if(pcLog) std::fprintf(pcLog, "%llu %llu %016llx\n", (unsigned long long)pcFrame + 1, (unsigned long long)pcCount, (unsigned long long)pcHash);
+    pcFrame = aresrunFrames, pcCount = 0, pcHash = 14695981039346656037ull;
+  }
+  pcCount++;
+  pcHash = (pcHash ^ pc) * 1099511628211ull;
+  pcHash = (pcHash ^ extra) * 1099511628211ull;
+  if(pcTrace && pcFrame + 1 == pcTraceFrame) std::fprintf(pcTrace, "%06x %08x\n", pc, extra);
+}
+
 static uint64_t fnv(uint64_t hash, const void* data, size_t size) {
   auto bytes = static_cast<const unsigned char*>(data);
   while(size--) { hash ^= *bytes++; hash *= 1099511628211ull; }
@@ -153,6 +169,8 @@ auto nall::main(Arguments arguments) -> void {
     }
   }
   if(auto path = std::getenv("FRAMELOG")) runner.frameLog = std::fopen(path, "w");
+  if(auto path = std::getenv("PCLOG")) pcLog = std::fopen(path, "w");
+  if(auto path = std::getenv("PCTRACE")) pcTrace = std::fopen(path, "w"), pcTraceFrame = std::strtoull(std::getenv("PCFRAME"), nullptr, 10);
   runner.pressing = std::getenv("INPUT") != nullptr;
 
   root->power();
@@ -168,6 +186,8 @@ auto nall::main(Arguments arguments) -> void {
   for(auto& [name, count] : runner.samples) std::printf(" %s=%llu", name.c_str(), (unsigned long long)count);
   std::printf("\n");
   if(runner.frameLog) std::fclose(runner.frameLog);
+  if(pcLog) std::fclose(pcLog);
+  if(pcTrace) std::fclose(pcTrace);
   for(auto& [name, file] : runner.audioOut) std::fclose(file);
   std::fflush(stdout);
   std::quick_exit(0);

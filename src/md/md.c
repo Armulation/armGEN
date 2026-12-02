@@ -436,6 +436,9 @@ static inline void cpuWrite(unsigned upper, unsigned lower, u32 address, u16 dat
 #include "../m68k.inc"
 
 static void cpuMain(void) {
+	if (md.trace) {
+		md.trace(m68k.r.pc, m68k.r.d[0] ^ m68k.r.a[7] ^ (u32) m68k.r.irc << 16 ^ md.cpu.state.interruptPending << 8);
+	}
 	if (md.cpu.state.interruptPending) {
 		if (mdCpuLower(MD_IRQ_RESET)) {
 			u32 high = cpuRead(1, 1, 0);
@@ -464,12 +467,13 @@ static void cpuMain(void) {
 	m68kInstruction();
 }
 
-// To the end of the instruction the frame ended in.
 void mdRunFrame(void) {
-	md.frame = false;
-	while (!md.frame) {
+	while (!md.pending) {
 		cpuMain();
 	}
+	// The oldest frame not yet returned.
+	md.shown = md.heldAt < md.heldCount ? md.held[md.heldAt++] : md.picture;
+	md.pending--;
 }
 
 void mdPower(bool reset) {
@@ -612,7 +616,9 @@ static u32 roundUp(u32 size) {
 bool mdLoad(const u8* rom, size_t size, const char* name, int region) {
 	void (*psgSample)(double) = md.psgSample;
 	void (*opn2Sample)(double, double) = md.opn2Sample;
+	void (*trace)(u32, u32) = md.trace;
 	mdUnload();
+	md.trace = trace;
 	md.psgSample = psgSample;
 	md.opn2Sample = opn2Sample;
 	if (size < 0x800) {
@@ -652,6 +658,10 @@ void mdUnload(void) {
 	free(md.cart.ram);
 	free(md.canvas);
 	free(md.picture);
+	for (u32 n = 0; n < md.heldCapacity; ++n) {
+		free(md.held[n]);
+	}
+	free(md.held);
 	memset(&md, 0, sizeof(md));
 }
 
