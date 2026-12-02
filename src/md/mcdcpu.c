@@ -544,6 +544,9 @@ void mcdRun(void) {
 			if (mcd.running) {
 				m68k = mcd.start;
 			} else {
+				if (mcd.trace) {
+					mcd.trace(m68k.r.pc, m68k.r.d[0] ^ m68k.r.a[7] ^ (u32) m68k.r.irc << 16 ^ (u32) mcd.io.halt << 8);
+				}
 				mcd.choice = choose();
 				mcd.start = m68k;
 				mcd.running = true;
@@ -615,7 +618,9 @@ void mcdPower(bool reset) {
 void mcdLoad(const u8* bios, size_t size, struct Disc* disc) {
 	void (*pcmSample)(double, double) = mcd.pcmSample;
 	void (*cddSample)(double, double) = mcd.cddSample;
+	void (*trace)(u32, u32) = mcd.trace;
 	memset(&mcd, 0, sizeof(mcd));
+	mcd.trace = trace;
 	mcd.pcmSample = pcmSample;
 	mcd.cddSample = cddSample;
 	mcd.disc = disc;

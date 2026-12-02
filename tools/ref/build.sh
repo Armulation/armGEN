@@ -19,6 +19,7 @@ cd "$out/ares"
 sed -i 's|^auto CPU::main() -> void {$|extern "C" void aresrunInstruction();\nauto CPU::main() -> void {\n  aresrunInstruction();|' ares/ms/cpu/cpu.cpp
 sed -i 's|^auto CPU::main() -> void {$|extern "C" void aresrunInstruction();\nauto CPU::main() -> void {\n  aresrunInstruction();|' ares/sg/cpu/cpu.cpp
 sed -i 's|^auto CPU::main() -> void {$|extern "C" void aresrunInstruction();\nextern "C" void aresrunPC(unsigned, unsigned) __attribute__((weak));\nauto CPU::main() -> void {\n  aresrunInstruction();\n  if(aresrunPC) aresrunPC(r.pc, r.d[0] ^ r.a[7] ^ r.irc << 16 ^ state.interruptPending << 8);|' ares/md/cpu/cpu.cpp
+sed -i 's|^auto MCD::main() -> void {$|extern "C" void aresrunSub(unsigned, unsigned) __attribute__((weak));\nauto MCD::main() -> void {\n  if(aresrunSub) aresrunSub(r.pc, r.d[0] ^ r.a[7] ^ r.irc << 16 ^ io.halt << 8);|' ares/md/mcd/mcd.cpp
 grep -q aresrunInstruction ares/ms/cpu/cpu.cpp
 sed -i -e '/^add_subdirectory(ruby)$/d' -e '/^add_subdirectory(hiro)$/d' -e '/^add_subdirectory(desktop-ui)$/d' -e '/^return()$/d' CMakeLists.txt
 cat >> CMakeLists.txt <<'CMAKE'

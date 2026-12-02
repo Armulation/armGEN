@@ -280,6 +280,7 @@ struct Md {
 	struct {
 		struct M68000 m68k;
 		u16 ram[32768];
+		u16 tmss[1024];  // the boot ROM of later consoles, which a register puts in place of the cartridge
 		struct {
 			u8 version, romEnable, vdpEnable[2];
 		} io;
@@ -347,6 +348,8 @@ extern struct Md md;
 // md.c
 bool mdLoad(const u8* rom, size_t size, const char* name, int region);  // region: MD_* or -1 to pick
 void mdSetPads(int first, int second);
+// A copy of the TMSS boot ROM (2 KiB) for games loaded from now on. NULL: none (it reads as all ones).
+void mdSetTmssRom(const u8* rom);
 // A Mega CD with its BIOS (128 KiB) and the disc in it, which is closed when another game is loaded.
 bool mdLoadCd(const u8* bios, size_t size, struct Disc* disc, int region);
 // A cartridge that starts, with a Mega CD attached as well ("mode 1": the cartridge uses the CD unit).

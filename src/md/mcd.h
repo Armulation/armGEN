@@ -177,6 +177,8 @@ struct Mcd {
 	struct McdPcm pcm;
 	struct McdCdd cdd;
 	struct Disc* disc;
+	// For the tools: called as the processor starts each thing it does (an instruction, an interrupt, a halted wait).
+	void (*trace)(u32 pc, u32 extra);
 	void (*pcmSample)(double left, double right);
 	void (*cddSample)(double left, double right);
 };

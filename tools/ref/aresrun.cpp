@@ -48,6 +48,22 @@ extern "C" void aresrunPC(unsigned pc, unsigned extra) {
   if(pcTrace && pcFrame + 1 == pcTraceFrame) std::fprintf(pcTrace, "%06x %08x\n", pc, extra);
 }
 
+//SUBLOG and SUBTRACE: the same for the Mega CD's own processor. Its frames are told apart by the main
+//one's (a frame's last few may be counted with the next).
+static FILE* subLog = nullptr;
+static FILE* subTrace = nullptr;
+static uint64_t subFrame = 0, subCount = 0, subHash = 14695981039346656037ull;
+extern "C" void aresrunSub(unsigned pc, unsigned extra) {
+  if(subFrame != aresrunInputFrame) {
+    if(subLog) std::fprintf(subLog, "%llu %llu %016llx\n", (unsigned long long)subFrame + 1, (unsigned long long)subCount, (unsigned long long)subHash);
+    subFrame = aresrunInputFrame, subCount = 0, subHash = 14695981039346656037ull;
+  }
+  subCount++;
+  subHash = (subHash ^ pc) * 1099511628211ull;
+  subHash = (subHash ^ extra) * 1099511628211ull;
+  if(subTrace && subFrame + 1 == pcTraceFrame) std::fprintf(subTrace, "%06x %08x\n", pc, extra);
+}
+
 static uint64_t fnv(uint64_t hash, const void* data, size_t size) {
   auto bytes = static_cast<const unsigned char*>(data);
   while(size--) { hash ^= *bytes++; hash *= 1099511628211ull; }
@@ -201,6 +217,9 @@ auto nall::main(Arguments arguments) -> void {
   }
   if(auto path = std::getenv("FRAMELOG")) runner.frameLog = std::fopen(path, "w");
   if(auto path = std::getenv("PCLOG")) pcLog = std::fopen(path, "w");
+  if(auto path = std::getenv("SUBLOG")) subLog = std::fopen(path, "w");
+  if(auto path = std::getenv("SUBTRACE")) subTrace = std::fopen(path, "w");
+  if(auto frame = std::getenv("PCFRAME")) pcTraceFrame = std::strtoull(frame, nullptr, 10);
   if(auto path = std::getenv("PCTRACE")) pcTrace = std::fopen(path, "w"), pcTraceFrame = std::strtoull(std::getenv("PCFRAME"), nullptr, 10);
   runner.pressing = std::getenv("INPUT") != nullptr;
 
@@ -218,6 +237,8 @@ auto nall::main(Arguments arguments) -> void {
   std::printf("\n");
   if(runner.frameLog) std::fclose(runner.frameLog);
   if(pcLog) std::fclose(pcLog);
+  if(subLog) std::fclose(subLog);
+  if(subTrace) std::fclose(subTrace);
   if(pcTrace) std::fclose(pcTrace);
   for(auto& [name, file] : runner.audioOut) std::fclose(file);
   std::fflush(stdout);

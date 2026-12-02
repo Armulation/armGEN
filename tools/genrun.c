@@ -82,7 +82,7 @@ static void mdTrace(u32 pc, u32 extra) {
 	pcCount++;
 	pcHash = (pcHash ^ pc) * 1099511628211ull;
 	pcHash = (pcHash ^ extra) * 1099511628211ull;
-	if (pcTracing) {
+	if (pcTracing && pcTrace) {
 		fprintf(pcTrace, "%06x %08x\n", pc, extra);
 	}
 }
@@ -114,6 +114,20 @@ static void mcdCddSampleOut(double left, double right) {
 
 // cd: path is a disc, or a cartridge with DISC naming the disc that goes with it; BIOSDIR has
 // bios_CD_U.bin, bios_CD_J.bin and bios_CD_E.bin.
+// SUBLOG and SUBTRACE/SUBFRAME: the same for the Mega CD's own processor.
+static FILE* subLog;
+static FILE* subTrace;
+static uint64_t subCount, subHash = 14695981039346656037ull;
+
+static void subTraceCall(u32 pc, u32 extra) {
+	subCount++;
+	subHash = (subHash ^ pc) * 1099511628211ull;
+	subHash = (subHash ^ extra) * 1099511628211ull;
+	if (pcTracing && subTrace) {
+		fprintf(subTrace, "%06x %08x\n", pc, extra);
+	}
+}
+
 static int megaDrive(const char* path, uint64_t count, bool cd) {
 	static u8 rom[64 << 20];
 	static u8 bios[1 << 20];
@@ -147,6 +161,17 @@ static int megaDrive(const char* path, uint64_t count, bool cd) {
 			fclose(svp);
 		}
 	}
+	// TMSSROM=file: the boot ROM of later consoles (ares gives a Mega CD one).
+	if (getenv("TMSSROM")) {
+		FILE* tmss = fopen(getenv("TMSSROM"), "rb");
+		static u8 bytes[2048];
+		if (tmss && fread(bytes, 1, sizeof(bytes), tmss) == sizeof(bytes)) {
+			mdSetTmssRom(bytes);
+		}
+		if (tmss) {
+			fclose(tmss);
+		}
+	}
 	// PAD=6: six-button pads.
 	bool const six = getenv("PAD") && !strcmp(getenv("PAD"), "6");
 	mdSetPads(six ? MD_PAD_FIGHTING : MD_PAD_CONTROL, six ? MD_PAD_FIGHTING : MD_PAD_CONTROL);
@@ -154,6 +179,11 @@ static int megaDrive(const char* path, uint64_t count, bool cd) {
 	pcTrace = getenv("PCTRACE") ? fopen(getenv("PCTRACE"), "w") : NULL;
 	if (pcLog || pcTrace) {
 		md.trace = mdTrace;
+	}
+	subLog = getenv("SUBLOG") ? fopen(getenv("SUBLOG"), "w") : NULL;
+	subTrace = getenv("SUBTRACE") ? fopen(getenv("SUBTRACE"), "w") : NULL;
+	if (subLog || subTrace) {
+		mcd.trace = subTraceCall;
 	}
 	const char* name = strrchr(path, '/') ? strrchr(path, '/') + 1 : path;
 	if (cd) {
@@ -232,12 +262,16 @@ static int megaDrive(const char* path, uint64_t count, bool cd) {
 			             (phase >= 180 && phase < 186 ? MD_B | MD_C : 0) | (phase >= 200 && phase < 220 ? MD_DOWN : 0) |
 			             (phase >= 100 && phase < 106 ? MD_X | MD_Z : 0) | (phase >= 225 && phase < 231 ? MD_Y | MD_MODE : 0);
 		}
-		pcTracing = pcTrace && frame + 1 == strtoull(getenv("PCFRAME"), NULL, 10);
+		pcTracing = (pcTrace || subTrace) && getenv("PCFRAME") && frame + 1 == strtoull(getenv("PCFRAME"), NULL, 10);
 		mdRunFrame();
 		if (pcLog) {
 			fprintf(pcLog, "%llu %llu %016llx\n", (unsigned long long) (frame + 1), (unsigned long long) pcCount, (unsigned long long) pcHash);
 		}
 		pcCount = 0, pcHash = 14695981039346656037ull;
+		if (subLog) {
+			fprintf(subLog, "%llu %llu %016llx\n", (unsigned long long) (frame + 1), (unsigned long long) subCount, (unsigned long long) subHash);
+		}
+		subCount = 0, subHash = 14695981039346656037ull;
 		videoHash = fnv(14695981039346656037ull, md.shown, pixels * sizeof(u32));
 		if (frameLog) {
 			fprintf(frameLog, "%llu %016llx\n", (unsigned long long) (frame + 1), (unsigned long long) videoHash);

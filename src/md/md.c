@@ -18,6 +18,16 @@
 
 struct Md md;
 
+static u8 tmssRomBytes[2048];
+static bool tmssRom;
+
+void mdSetTmssRom(const u8* rom) {
+	tmssRom = rom != NULL;
+	if (rom) {
+		memcpy(tmssRomBytes, rom, sizeof(tmssRomBytes));
+	}
+}
+
 // The YM2612: its clocks first, then the sample once the 68000 has caught up with them.
 static void opn2Run(void) {
 	while (true) {
@@ -431,7 +441,16 @@ static void cpuWriteIO(unsigned upper, unsigned lower, u32 address, u16 data) {
 		mdApuSetRES(BIT(data, 8));
 		return;
 	}
-	// ($a14000-a14101 is the TMSS, which isn't fitted.)
+	// The TMSS's registers. (ares has them work whether or not the console is one with a TMSS.)
+	if (address == 0xa14000 && upper && lower) {
+		md.cpu.io.vdpEnable[0] = data == 0x5345;
+	}
+	if (address == 0xa14002 && upper && lower) {
+		md.cpu.io.vdpEnable[1] = data == 0x4741;
+	}
+	if (address == 0xa14100 && lower) {
+		md.cpu.io.romEnable = BIT(data, 0);
+	}
 }
 
 // The bus.
@@ -473,6 +492,9 @@ void mdBusRefreshEnd(u32 address) {
 }
 
 u16 mdBusAccessRead(unsigned upper, unsigned lower, u32 address, u16 data) {
+	if (address <= 0x3fffff && !md.cpu.io.romEnable) {
+		return md.cpu.tmss[address >> 1 & 1023];  // the boot ROM in the cartridge's place
+	}
 	if (md.megaCD && address <= 0x9fffff && !md.cart.rom) {
 		// With no cartridge the Mega CD answers below $400000, and nothing above.
 		return address <= 0x3fffff ? mcdReadExternal(upper, lower, address, data) : data;
@@ -664,6 +686,9 @@ void mdPower(bool reset) {
 
 	m68kPower();
 	threadFrequency(&md.cpuThread, md.frequency / 7.0);
+	for (int n = 0; n < 1024; ++n) {
+		md.cpu.tmss[n] = tmssRom ? (u16) (tmssRomBytes[n * 2] << 8 | tmssRomBytes[n * 2 + 1]) : 0xffff;
+	}
 	if (!reset) {
 		memset(md.cpu.ram, 0xff, sizeof(md.cpu.ram));
 	}
@@ -939,6 +964,7 @@ static void identifyStorage(u8* rom, size_t* length) {
 }
 
 static int padTypes[2] = {MD_PAD_CONTROL, MD_PAD_CONTROL};
+
 
 
 void mdSetPads(int first, int second) {
