@@ -7,11 +7,12 @@
 #define ARMGEN_MCD_H
 
 #include "../common.h"
+#include "../disc.h"
 #include "../m68k.h"
 
 // Sega Mega CD, ares's (ares/md/mcd): the second 68000 with what it carries along as its clock moves on
 // (the CD drive and its controller, the graphics chip, the timer and the PCM chip).
-// UNFINISHED: the CD controller, the graphics chip and the PCM chip are here; the drive, the registers
+// UNFINISHED: the CD controller, the drive, the graphics chip and the PCM chip are here; the registers
 // and the processor itself are not, and nothing uses this yet.
 
 struct McdIrq {
@@ -99,6 +100,31 @@ struct McdPcm {
 	} channels[8];
 };
 
+// The drive's controller, a NEC uPD75006 (done at a high level, as in ares), and its DAC.
+enum {
+	CDD_STOPPED, CDD_PLAYING, CDD_SEEKING, CDD_SCANNING, CDD_PAUSED, CDD_DOOR_OPENED, CDD_CHECKSUM_ERROR, CDD_COMMAND_ERROR,
+	CDD_FUNCTION_ERROR, CDD_READING_TOC, CDD_TRACKING, CDD_NO_DISC, CDD_LEAD_OUT, CDD_LEAD_IN, CDD_TRAY_MOVING, CDD_TEST,
+};
+
+struct McdCdd {
+	struct McdIrq irq;
+	u16 counter;
+	struct {
+		u8 rate, deemphasis;
+		u16 attenuator, attenuated;
+	} dac;
+	struct {
+		u8 status, seeking;
+		u16 latency;
+		i32 sector;
+		u16 sample;
+		u8 track, tocRead, subcodePosition;
+	} io;
+	u8 hostClockEnable, statusPending;
+	u8 status[10], command[10];
+	u16 subcode[64];
+};
+
 struct Mcd {
 	struct M68000 m68k;
 	u16 pram[262144];  // program RAM
@@ -116,7 +142,10 @@ struct Mcd {
 	struct McdCdc cdc;
 	struct McdGpu gpu;
 	struct McdPcm pcm;
+	struct McdCdd cdd;
+	struct Disc* disc;
 	void (*pcmSample)(double left, double right);
+	void (*cddSample)(double left, double right);
 };
 
 extern struct Mcd mcd;
@@ -142,8 +171,14 @@ u8 mcdPcmRead(u32 address, u8 data);
 void mcdPcmWrite(u32 address, u8 data);
 void mcdPcmPower(void);
 
-// Not written yet: the sub CPU's bus (the controller's DMA writes through it) and the disc.
-void mcdWrite(unsigned upper, unsigned lower, u32 address, u16 data);
+void mcdCddClock(void);
+void mcdCddSample(void);
+void mcdCddProcess(void);
+void mcdCddInsert(void);
+void mcdCddPower(void);
 bool mcdDiscRead(i32 sector, u8 data[2352]);  // a sector as it is on the disc; false if there is no disc
+
+// Not written yet: the sub CPU's bus (the controller's DMA writes through it).
+void mcdWrite(unsigned upper, unsigned lower, u32 address, u16 data);
 
 #endif

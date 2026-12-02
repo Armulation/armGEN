@@ -5,6 +5,7 @@
  * Ported from ares (ISC); see LICENSES/ISC-ares.txt. */
 #include "mcd.h"
 
+#include <math.h>
 #include <string.h>
 
 // Sega Mega CD: the CD controller, the graphics chip and the PCM chip (ares/md/mcd). UNFINISHED: see mcd.h.
@@ -602,3 +603,305 @@ void mcdPcmPower(void) {
 }
 
 #undef pcm
+
+// The drive.
+
+#define cdd mcd.cdd
+
+bool mcdDiscRead(i32 sector, u8 data[2352]) {
+	if (!mcd.disc) {
+		return false;
+	}
+	discRead(mcd.disc, sector, data);
+	return true;
+}
+
+static const struct DiscTrack* cddTrack(void) {
+	static const struct DiscTrack none = {.control = 15};
+	return mcd.disc ? &mcd.disc->session.tracks[cdd.io.track & 0x7f] : &none;
+}
+
+static void cddAdvance(void) {
+	unsigned track = mcd.disc ? discInTrack(&mcd.disc->session, cdd.io.sector + 1) : 0;
+	if (track) {
+		cdd.io.track = (u8) track;
+		cdd.io.sector += 1;
+		cdd.io.sample = 0;
+		return;
+	}
+	if (cdd.io.sector + 1 < 0) {
+		cdd.io.status = CDD_LEAD_IN;
+		cdd.io.track = 0xa0 & 0x7f;
+	} else {
+		cdd.io.status = CDD_LEAD_OUT;
+		cdd.io.track = 0xaa & 0x7f;
+	}
+}
+
+// The subchannel of the sector, turned back from ares's twelve bytes a channel into the words a drive gives.
+static void cddReadSubcode(void) {
+	if (!mcd.disc) {
+		return;
+	}
+	const u8* subchannel = discSubchannel(mcd.disc, cdd.io.sector);
+	cdd.io.subcodePosition = (cdd.io.subcodePosition + 49) & 63;
+	u32 index = cdd.io.subcodePosition;
+	for (int i = 0; i < 96; i += 2) {
+		u16 data = 0;
+		for (int channel = 0; channel < 8; ++channel) {
+			u32 bits = subchannel[channel * 12 + i / 8] >> (6 - (i & 6)) & 3;
+			data |= (u16) ((bits & 1) << (7 - channel) | (bits >> 1) << (15 - channel));
+		}
+		cdd.subcode[index] = data;
+		index = (index + 1) & 63;
+	}
+	mcdIrqRaise(&mcd.irq.subcode);
+}
+
+// 75 times a second (every 434th call).
+void mcdCddClock(void) {
+	if (++cdd.counter < 434) {
+		return;
+	}
+	cdd.counter = 0;
+	if (!cdd.hostClockEnable) {
+		return;
+	}
+	if (cdd.statusPending) {
+		cdd.statusPending = 0;
+		mcdIrqRaise(&cdd.irq);
+	}
+	unsigned track;
+	switch (cdd.io.status) {
+	case CDD_STOPPED:
+		cdd.io.status = mcd.disc ? CDD_READING_TOC : CDD_NO_DISC;
+		cdd.io.sector = 0;
+		cdd.io.sample = 0;
+		cdd.io.track = 0;
+		break;
+	case CDD_READING_TOC:
+		cdd.io.sector++;
+		if (!(mcd.disc && discInLeadIn(&mcd.disc->session, cdd.io.sector))) {
+			cdd.io.status = CDD_PAUSED;
+			if (mcd.disc && (track = discInTrack(&mcd.disc->session, cdd.io.sector))) {
+				cdd.io.track = (u8) track;
+			}
+			cdd.io.tocRead = 1;
+		}
+		break;
+	case CDD_PLAYING:
+		cddReadSubcode();
+		if (discTrackIsAudio(cddTrack())) {
+			break;
+		}
+		mcdCdcDecode(cdd.io.sector);
+		cddAdvance();
+		break;
+	case CDD_TRACKING:
+	case CDD_SEEKING:
+		if (cdd.io.latency && --cdd.io.latency) {
+			break;
+		}
+		cdd.io.status = cdd.io.seeking;
+		if (mcd.disc && (track = discInTrack(&mcd.disc->session, cdd.io.sector))) {
+			cdd.io.track = (u8) track;
+		}
+		break;
+	}
+}
+
+// 44100 times a second: the next sample of an audio track, through the DAC's fader.
+void mcdCddSample(void) {
+	i16 left = 0, right = 0;
+	if (cdd.io.status == CDD_PLAYING && discTrackIsAudio(cddTrack())) {
+		u8 data[2352 + 4] = {0};
+		discRead(mcd.disc, cdd.io.sector, data);
+		if (cdd.io.sample + 4u > 2352) {
+			// (ares reads on into the sector's subchannel here; samples are four bytes, so it doesn't happen.)
+			memcpy(data + 2352, discSubchannel(mcd.disc, cdd.io.sector), 4);
+		}
+		left = (i16) (data[cdd.io.sample] | data[cdd.io.sample + 1] << 8);
+		right = (i16) (data[cdd.io.sample + 2] | data[cdd.io.sample + 3] << 8);
+		cdd.io.sample += 4;
+		if (cdd.io.sample >= 2352) {
+			cddAdvance();
+		}
+	}
+	left = (i16) ((left * (i32) cdd.dac.attenuated) / 0x4000 >> 1);
+	right = (i16) ((right * (i32) cdd.dac.attenuated) / 0x4000 >> 1);
+	if (mcd.cddSample) {
+		mcd.cddSample(left / 32768.0, right / 32768.0);
+	}
+	if (cdd.dac.attenuated < cdd.dac.attenuator) {
+		cdd.dac.attenuated++;
+	} else if (cdd.dac.attenuated > cdd.dac.attenuator) {
+		cdd.dac.attenuated--;
+	}
+}
+
+// Where a sector is across the disc's surface, for how long a seek takes.
+static double cddPosition(i32 sector) {
+	static const double sectors = 7500.0 + 330000.0 + 6750.0;
+	static const double radius = 0.058 - 0.024;
+	static const double innerRadius = 0.024 * 0.024;
+	static const double outerRadius = 0.058 * 0.058;
+	sector += mcd.disc ? mcd.disc->session.leadIn.lba : DISC_INVALID_LBA;
+	return sqrt(sector / sectors * (outerRadius - innerRadius) + innerRadius) / radius;
+}
+
+static inline void cddStatus(u8 report, u8 a, u8 b, u8 c, u8 d, u8 e, u8 f, u8 g) {
+	cdd.status[1] = report & 15;
+	cdd.status[2] = a & 15, cdd.status[3] = b & 15, cdd.status[4] = c & 15, cdd.status[5] = d & 15;
+	cdd.status[6] = e & 15, cdd.status[7] = f & 15, cdd.status[8] = g & 15;
+}
+
+static void cddChecksum(void) {
+	u32 sum = 0;
+	for (int n = 0; n < 9; ++n) {
+		sum += cdd.status[n];
+	}
+	cdd.status[9] = ~sum & 15;
+}
+
+static void cddSeek(u8 then) {
+	u32 minute = cdd.command[2] * 10u + cdd.command[3];
+	u32 second = cdd.command[4] * 10u + cdd.command[5];
+	u32 frame = cdd.command[6] * 10u + cdd.command[7];
+	i32 lba = discLbaFromMsf(minute, second, frame) - 3;
+	cdd.counter = 0;
+	cdd.io.status = CDD_SEEKING;
+	cdd.io.seeking = then;
+	cdd.io.latency = (u16) (i64) (11 + 112.5 * fabs(cddPosition(cdd.io.sector) - cddPosition(lba)));
+	cdd.io.sector = lba;
+	cdd.io.sample = 0;
+	cddStatus(0xf, 0, 0, 0, 0, 0, 0, 0);
+}
+
+// A command from the game, answered in the status nibbles.
+void mcdCddProcess(void) {
+	const struct DiscSession* session = mcd.disc ? &mcd.disc->session : NULL;
+	u32 sum = 0;
+	for (int n = 0; n < 9; ++n) {
+		sum += cdd.command[n];
+	}
+	u8 msf[3];
+	if ((~sum & 15) != cdd.command[9]) {
+		cdd.io.status = CDD_CHECKSUM_ERROR;
+	} else {
+		switch (cdd.command[0]) {
+		case 0x0:  // idle
+			if (!cdd.io.latency && cdd.status[1] == 0xf) {
+				cdd.status[1] = 0x2;
+				cdd.status[2] = cdd.io.track / 10 & 15;
+				cdd.status[3] = cdd.io.track % 10;
+			}
+			break;
+		case 0x1:  // stop
+			cdd.io.status = mcd.disc ? CDD_STOPPED : CDD_NO_DISC;
+			cddStatus(0, 0, 0, 0, 0, 0, 0, 0);
+			break;
+		case 0x2:  // request: what the status reports
+			switch (cdd.command[3]) {
+			case 0x0:  // absolute time
+				discMsfFromLba(cdd.io.sector, msf);
+				cddStatus(cdd.command[3], msf[0] / 10, msf[0] % 10, msf[1] / 10, msf[1] % 10, msf[2] / 10, msf[2] % 10,
+				          (u8) (discTrackIsData(cddTrack()) << 2));
+				break;
+			case 0x1:  // relative time
+				discMsfFromAba(cdd.io.sector - cddTrack()->indices[1].lba, msf);
+				cddStatus(cdd.command[3], msf[0] / 10, msf[0] % 10, msf[1] / 10, msf[1] % 10, msf[2] / 10, msf[2] % 10,
+				          (u8) (discTrackIsData(cddTrack()) << 2));
+				break;
+			case 0x2:  // track
+				cddStatus(cdd.command[3], cdd.io.track / 10, cdd.io.track % 10, 0, 0, 0, 0, 0);
+				if (session && discInLeadIn(session, cdd.io.sector)) {
+					cdd.status[2] = 0x0, cdd.status[3] = 0x0;
+				}
+				if (session && discInLeadOut(session, cdd.io.sector)) {
+					cdd.status[2] = 0xa, cdd.status[3] = 0xa;
+				}
+				break;
+			case 0x3:  // the disc's length
+				discMsfFromLba(session ? session->leadOut.lba : DISC_INVALID_LBA, msf);
+				cddStatus(cdd.command[3], msf[0] / 10, msf[0] % 10, msf[1] / 10, msf[1] % 10, msf[2] / 10, msf[2] % 10, 0);
+				break;
+			case 0x4: {  // first and last tracks
+				u8 first = session ? session->firstTrack : 0xff, last = session ? session->lastTrack : 0xff;
+				cddStatus(cdd.command[3], first / 10, first % 10, last / 10, last % 10, 0, 0, 0);
+				break;
+			}
+			case 0x5: {  // where a track starts
+				if (cdd.command[4] > 9 || cdd.command[5] > 9) {
+					break;
+				}
+				u32 track = cdd.command[4] * 10u + cdd.command[5];
+				static const struct DiscTrack none = {.control = 15, .indices = {[1] = {DISC_INVALID_LBA, DISC_INVALID_LBA}}};
+				const struct DiscTrack* t = session ? &session->tracks[track] : &none;
+				discMsfFromLba(t->indices[1].lba, msf);
+				cddStatus(cdd.command[3], msf[0] / 10, msf[0] % 10, msf[1] / 10, msf[1] % 10, msf[2] / 10, msf[2] % 10, (u8) (track % 10));
+				cdd.status[6] = (u8) ((cdd.status[6] & 7) | discTrackIsData(t) << 3);
+				break;
+			}
+			case 0x6:  // errors
+				cddStatus(cdd.command[3], 0, 0, 0, 0, 0, 0, 0);
+				break;
+			}
+			break;
+		case 0x3:  // seek and play
+			cddSeek(CDD_PLAYING);
+			break;
+		case 0x4:  // seek and pause
+			cddSeek(CDD_PAUSED);
+			break;
+		case 0x6:  // pause
+			if (cdd.io.status == CDD_SEEKING) {
+				cdd.io.seeking = CDD_PAUSED;
+			} else {
+				cdd.io.status = CDD_PAUSED;
+			}
+			break;
+		case 0x7:  // play
+			if (cdd.io.status == CDD_SEEKING) {
+				cdd.io.seeking = CDD_PLAYING;
+			} else {
+				cdd.io.status = CDD_PLAYING;
+			}
+			break;
+		case 0xa:  // skip tracks
+			cdd.counter = 0;
+			cdd.io.status = CDD_TRACKING;
+			cdd.io.seeking = CDD_PAUSED;
+			cdd.io.latency = 0;
+			cdd.io.sample = 0;
+			cddStatus(0xf, 0, 0, 0, 0, 0, 0, 0);
+			break;
+		default:
+			cdd.io.status = CDD_COMMAND_ERROR;
+		}
+	}
+	cdd.status[0] = cdd.io.status;
+	cddChecksum();
+	cdd.statusPending = 1;
+}
+
+void mcdCddInsert(void) {
+	if (!mcd.disc) {
+		cdd.io.status = CDD_NO_DISC;
+		return;
+	}
+	cdd.io.status = CDD_READING_TOC;
+	cdd.io.sector = mcd.disc->session.leadIn.lba;
+	cdd.io.sample = 0;
+	cdd.io.track = 0;
+}
+
+void mcdCddPower(void) {
+	memset(&cdd, 0, sizeof(cdd));
+	cdd.dac.attenuator = 0x4000;
+	cdd.dac.attenuated = 0x4000;
+	cdd.io.status = CDD_NO_DISC;
+	mcdCddInsert();
+	cddChecksum();
+}
+
+#undef cdd
