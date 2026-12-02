@@ -56,6 +56,13 @@ static inline void cpuStep(u32 clocks) {
 	md.cpu.refresh.external += (int) clocks;
 	md.cpuThread.clock += md.cpuThread.scalar * clocks;
 	md.cpu.cyclesUntilFullSync -= (int) clocks;
+	if (md.megasd.disc) {
+		md.megasd.counter += clocks;
+		while (md.megasd.counter >= md.frequency / 7.0 / 44100.0) {
+			md.megasd.counter -= md.frequency / 7.0 / 44100.0;
+			mdMegasdSample();
+		}
+	}
 }
 
 // The 68000's clock moved on, and the parts behind it catch up, in ares's order.
@@ -124,6 +131,9 @@ static u16 cartRead(unsigned upper, unsigned lower, u32 address, u16 data) {
 	if (c->board == MD_BOARD_SVP) {
 		return mdSvpRead(address, data);
 	}
+	if (md.megasd.open && address >= 0x03f7f6 && address <= 0x03ffff) {
+		return mdMegasdRead(address, data);
+	}
 	if (c->board == MD_BOARD_JCART && address >= 0x380000) {
 		// The J-Cart's two ports, with nothing plugged in.
 		data = (u16) ((data & 0x8080) | 0x3f3f | c->jcartSelect << 6);
@@ -168,6 +178,9 @@ static void cartWrite(unsigned upper, unsigned lower, u32 address, u16 data) {
 	}
 	if (c->board == MD_BOARD_SVP) {
 		mdSvpWrite(upper, lower, address, data);
+		return;
+	}
+	if (md.megasd.disc && mdMegasdWrite(upper, lower, address, data)) {
 		return;
 	}
 	if (c->board == MD_BOARD_JCART && address >= 0x380000) {
@@ -643,6 +656,7 @@ void mdRunFrame(void) {
 
 void mdPower(bool reset) {
 	cartPower();
+	mdMegasdPower();
 	if (md.megaCD) {
 		mcdPower(reset);
 	}
@@ -944,8 +958,10 @@ bool mdLoad(const u8* rom, size_t size, const char* name, int region) {
 	void (*psgSample)(double) = md.psgSample;
 	void (*opn2Sample)(double, double) = md.opn2Sample;
 	void (*trace)(u32, u32) = md.trace;
+	void (*megasdSample)(double, double) = md.megasdSample;
 	mdUnload();
 	md.trace = trace;
+	md.megasdSample = megasdSample;
 	md.psgSample = psgSample;
 	md.opn2Sample = opn2Sample;
 	if (size < 0x800) {
@@ -1055,7 +1071,21 @@ bool mdLoadCartCd(const u8* rom, size_t size, const char* name, const u8* bios, 
 	return true;
 }
 
+bool mdLoadCartMdPlus(const u8* rom, size_t size, const char* name, struct Disc* disc, int region) {
+	if (!mdLoad(rom, size, name, region)) {
+		discClose(disc);
+		return false;
+	}
+	md.megasd.disc = disc;
+	mdMegasdPower();
+	return true;
+}
+
 void mdUnload(void) {
+	if (md.megasd.disc && !(md.megaCD && mcd.disc == md.megasd.disc)) {
+		discClose(md.megasd.disc);
+	}
+	md.megasd.disc = NULL;
 	if (md.megaCD) {
 		discClose(mcd.disc);
 		mcd.disc = NULL;

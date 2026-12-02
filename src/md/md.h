@@ -7,6 +7,7 @@
 #define ARMGEN_MD_H
 
 #include "../common.h"
+#include "../disc.h"
 #include "../m24c.h"
 #include "../m68k.h"
 #include "../sn76489.h"
@@ -243,6 +244,23 @@ struct MdSvp {
 	u16 WRAM;
 };
 
+// MD+: the CD audio of a MegaSD cartridge (megasd.c).
+struct MdMegasd {
+	struct Disc* disc;  // the tracks; NULL: the cartridge isn't one
+	bool open;
+	u16 result;
+	u8 buffer[2048];
+	u8 state;
+	i32 sector, end, loopSector;
+	u32 sample;
+	bool loop;
+	u16 volume;  // 0 to 0x400
+	u16 fadeVolume;
+	u32 fadeTotal, fadeLeft;
+	u8 data[2352];
+	double counter;
+};
+
 struct Md {
 	u8 region;
 	bool megaCD;  // a Mega CD is attached (mcd.h), with or without a cartridge
@@ -301,6 +319,7 @@ struct Md {
 	struct MdPort ports[3];
 	struct MdCart cart;
 	struct MdSvp svp;
+	struct MdMegasd megasd;
 
 	// The picture: 1495 dots a line, as ares's screen has them (each a colour's index: see mdColor).
 	u32 rows;
@@ -320,6 +339,7 @@ struct Md {
 	void (*trace)(u32 pc, u32 extra);
 	void (*psgSample)(double sample);
 	void (*opn2Sample)(double left, double right);
+	void (*megasdSample)(double left, double right);  // MD+ audio, at 44100 Hz
 };
 
 extern struct Md md;
@@ -328,10 +348,12 @@ extern struct Md md;
 bool mdLoad(const u8* rom, size_t size, const char* name, int region);  // region: MD_* or -1 to pick
 void mdSetPads(int first, int second);
 // A Mega CD with its BIOS (128 KiB) and the disc in it, which is closed when another game is loaded.
-struct Disc;
 bool mdLoadCd(const u8* bios, size_t size, struct Disc* disc, int region);
 // A cartridge that starts, with a Mega CD attached as well ("mode 1": the cartridge uses the CD unit).
 bool mdLoadCartCd(const u8* rom, size_t size, const char* name, const u8* bios, size_t biosSize, struct Disc* disc, int region);
+// A cartridge with the audio tracks of an MD+ game (a MegaSD cartridge's; megasd.c). The disc is closed
+// when another game is loaded.
+bool mdLoadCartMdPlus(const u8* rom, size_t size, const char* name, struct Disc* disc, int region);
 // A copy of the SVP chip's own ROM (2 KiB): games loaded from now on use it. NULL: none, and the chip
 // starts as that ROM is seen to leave it (svp.c).
 void mdSetSvpRom(const u8* rom);  // MD_PAD_*: the pads games loaded from now on find plugged in
@@ -364,6 +386,12 @@ static inline bool mdCpuLower(unsigned interrupt) {
 	md.cpu.state.interruptPending &= ~(1u << interrupt);
 	return true;
 }
+
+// megasd.c
+u16 mdMegasdRead(u32 address, u16 data);
+bool mdMegasdWrite(unsigned upper, unsigned lower, u32 address, u16 data);
+void mdMegasdSample(void);
+void mdMegasdPower(void);
 
 // svp.c
 void mdSvpRun(void);

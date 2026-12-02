@@ -91,6 +91,15 @@ static FILE* pcmOut;
 static FILE* cddaOut;
 static uint64_t pcmSamples, cddaSamples;
 
+static FILE* mdPlusOut;
+static uint64_t mdPlusSamples;
+
+static void mdPlusSample(double left, double right) {
+	sample(mdPlusOut, left);
+	sample(mdPlusOut, right);
+	++mdPlusSamples;
+}
+
 static void mcdPcmSample(double left, double right) {
 	sample(pcmOut, left);
 	sample(pcmOut, right);
@@ -179,6 +188,19 @@ static int megaDrive(const char* path, uint64_t count, bool cd) {
 		} else {
 			mdLoadCd(bios, biosSize, disc, region);
 		}
+	} else if (getenv("MDPLUS")) {
+		// MDPLUS=cue: an MD+ game's tracks.
+		struct Disc* disc = discOpen(getenv("MDPLUS"));
+		md.megasdSample = mdPlusSample;
+		if (!disc || !mdLoadCartMdPlus(rom, size, name, disc, region)) {
+			fprintf(stderr, "can't load the game or its tracks\n");
+			return 1;
+		}
+		if (getenv("AUDIOOUT")) {
+			char out[4096];
+			snprintf(out, sizeof(out), "%s.MD+", getenv("AUDIOOUT"));
+			mdPlusOut = fopen(out, "wb");
+		}
 	} else if (!mdLoad(rom, size, name, region)) {
 		fprintf(stderr, "can't load the game\n");
 		return 1;
@@ -247,6 +269,9 @@ static int megaDrive(const char* path, uint64_t count, bool cd) {
 	       (unsigned long long) audioHash, (unsigned long long) psgSamples, (unsigned long long) opnSamples);
 	if (cd) {
 		printf(" PCM=%llu CD-DA=%llu", (unsigned long long) pcmSamples, (unsigned long long) cddaSamples);
+	}
+	if (mdPlusSamples) {
+		printf(" MD+=%llu", (unsigned long long) mdPlusSamples);
 	}
 	printf("\n");
 	return 0;
