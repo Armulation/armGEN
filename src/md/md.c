@@ -5,6 +5,7 @@
  * Ported from ares (ISC); see LICENSES/ISC-ares.txt. */
 #include "md.h"
 
+#include "m32x.h"
 #include "mcd.h"
 
 #include "../sha256.h"
@@ -96,6 +97,9 @@ void mdCpuWait(u32 clocks) {
 			if (md.ports[n].device == MD_PAD_FIGHTING && md.padThread[n].clock < md.cpuThread.clock) {
 				padRun(n);
 			}
+		}
+		if (md.mega32X) {
+			m32xSync();
 		}
 		if (md.megaCD && mcd.thread.clock < md.cpuThread.clock) {
 			mcdRun();
@@ -277,14 +281,27 @@ static void cartPower(void) {
 	}
 }
 
+u16 mdCartStandardRead(unsigned upper, unsigned lower, u32 address, u16 data) {
+	return cartRead(upper, lower, address, data);
+}
+
+void mdCartStandardWrite(unsigned upper, unsigned lower, u32 address, u16 data) {
+	cartWrite(upper, lower, address, data);
+}
+
 void mdCartHblank(bool line) {
 	if (md.cart.board == MD_BOARD_SVP) {
 		mdSvpHblank(line);
 	}
+	if (md.mega32X) {
+		m32xHblank(line);
+	}
 }
 
 void mdCartVblank(bool line) {
-	(void) line;
+	if (md.mega32X) {
+		m32xVblank(line);
+	}
 }
 
 // The pads.
@@ -503,6 +520,9 @@ u16 mdBusAccessRead(unsigned upper, unsigned lower, u32 address, u16 data) {
 		// With a cartridge in, the Mega CD is at $400000.
 		return mcdReadExternal(upper, lower, address & 0x3fffff, data);
 	}
+	if (md.mega32X && address <= 0x9fffff) {
+		return address <= 0x7fffff ? m32xCartRead(upper, lower, address, data) : m32xReadExternal(upper, lower, address, data);
+	}
 	if (address <= 0x9fffff) {
 		return cartRead(upper, lower, address, data);
 	}
@@ -520,6 +540,9 @@ u16 mdBusAccessRead(unsigned upper, unsigned lower, u32 address, u16 data) {
 	if (address <= 0xbfffff) {
 		if (md.cart.board == MD_BOARD_SVP) {
 			data = mdSvpReadIO(address, data);
+		}
+		if (md.mega32X) {
+			data = m32xReadExternalIO(upper, lower, address, data);
 		}
 		if (md.megaCD) {
 			data = mcdReadExternalIO(upper, lower, address, data);
@@ -551,6 +574,14 @@ void mdBusAccessWrite(unsigned upper, unsigned lower, u32 address, u16 data) {
 		mcdWriteExternal(upper, lower, address & 0x3fffff, data);
 		return;
 	}
+	if (md.mega32X && address <= 0x9fffff) {
+		if (address <= 0x7fffff) {
+			m32xCartWrite(upper, lower, address, data);
+		} else {
+			m32xWriteExternal(upper, lower, address, data);
+		}
+		return;
+	}
 	if (address <= 0x9fffff) {
 		cartWrite(upper, lower, address, data);
 		return;
@@ -568,6 +599,9 @@ void mdBusAccessWrite(unsigned upper, unsigned lower, u32 address, u16 data) {
 	}
 	if (address <= 0xbfffff) {
 		cartWriteIO(upper, lower, address, data);
+		if (md.mega32X) {
+			m32xWriteExternalIO(upper, lower, address, data);
+		}
 		if (md.megaCD) {
 			mcdWriteExternalIO(upper, lower, address, data);
 		}
@@ -679,6 +713,9 @@ void mdRunFrame(void) {
 void mdPower(bool reset) {
 	cartPower();
 	mdMegasdPower();
+	if (md.mega32X) {
+		m32xPower(reset);
+	}
 	if (md.megaCD) {
 		mcdPower(reset);
 	}
@@ -734,6 +771,11 @@ void mdPower(bool reset) {
 	if (!md.cart.rom) {
 		// With none plugged in, its place is made only now.
 		md.threads[md.threadCount++] = NULL;
+	}
+	if (md.mega32X) {
+		md.threads[md.threadCount++] = &m32x.shm.thread;
+		md.threads[md.threadCount++] = &m32x.shs.thread;
+		md.threads[md.threadCount++] = &m32x.pwm.thread;
 	}
 	if (md.megaCD) {
 		md.threads[md.threadCount++] = &mcd.thread;
@@ -963,7 +1005,73 @@ static void identifyStorage(u8* rom, size_t* length) {
 	}
 }
 
+// A 32X game's region and save memory, as ares's mia works them out (its own rules, not the Mega Drive's).
+
+static int identifyRegion32x(const u8* rom, size_t size) {
+	const char* region = (const char*) &rom[0x1f0];
+	size_t count = region[0] ? 16 : 0;
+	while (count && region[count - 1] == ' ') {
+		--count;
+	}
+	// One game uses the single letter that means both Europe and America.
+	if (count && region[0] == 'E' && hashIs(rom, size, "2f9b6017258fbb1c37d81df07c68d5255495d3bf76d9c7b680ff66bccf665750")) {
+		return MD_NTSC_U;
+	}
+	bool j = memchr(region, 'J', count) != NULL, u = memchr(region, 'U', count) != NULL, e = memchr(region, 'E', count) != NULL;
+	if (!j && !u && !e && count == 1) {
+		int bits = region[0] >= '0' && region[0] <= '9' ? region[0] - '0' : region[0] >= 'A' && region[0] <= 'F' ? region[0] - 'A' + 10 : 0;
+		j = bits & 1;
+		u = bits & 4;
+		e = bits & 8;
+	}
+	if (!j && !u && !e) {
+		j = u = e = true;
+	}
+	return u ? MD_NTSC_U : j ? MD_NTSC_J : MD_PAL;
+}
+
+static void identifyStorage32x(const u8* rom, size_t size) {
+	struct MdCart* c = &md.cart;
+	int eeprom = hashIs(rom, size, "092ad8896ea7784d2feb7f17b1a348562588a361c50de6ade722a5c5cce698d5")   ? M24C_M24C02
+	             : hashIs(rom, size, "7f7e1059671a99405e3782cd9b4e5d4025ee4bb122a89357b95b0fcac512f74f") ? M24C_M24C04
+	                                                                                                      : 0;
+	u32 mode = 0, bytes = 0, address = 0;
+	if (rom[0x1b0] == 'R' && rom[0x1b1] == 'A') {
+		const u8* at = &rom[0x1b4];
+		u32 from = (u32) at[0] << 24 | at[1] << 16 | at[2] << 8 | at[3];
+		u32 to = (u32) at[4] << 24 | at[5] << 16 | at[6] << 8 | at[7];
+		if (!(from & 1) && !(to & 1)) {
+			mode = 2;
+			bytes = (to - from + 2) >> 1;
+		}
+		if ((from & 1) && (to & 1)) {
+			mode = 3;
+			bytes = (to - from + 2) >> 1;
+		}
+		if (!(from & 1) && (to & 1)) {
+			mode = 1;
+			bytes = to - from + 1;
+		}
+		address = from & ~1u;
+	}
+	if (eeprom) {
+		c->sramAddr = 0x200000;
+		c->sramSize = 1;
+		c->m24c = calloc(1, sizeof(struct M24c));
+		m24cLoad(c->m24c, eeprom);
+		c->rsda = 0;
+		c->wsda = 0;
+		c->wscl = 8;
+	} else if (mode && bytes) {
+		c->ramMode = (u8) mode;
+		c->sramAddr = address;
+		c->sramSize = bytes << 1;
+		c->ramSize = mode == 1 ? bytes >> 1 : bytes;
+	}
+}
+
 static int padTypes[2] = {MD_PAD_CONTROL, MD_PAD_CONTROL};
+static bool loading32x;
 
 
 
@@ -994,14 +1102,20 @@ bool mdLoad(const u8* rom, size_t size, const char* name, int region) {
 		return false;
 	}
 	// (The one game whose region the rearranged ROM would change isn't one of those rearranged.)
-	md.region = (u8) (region >= 0 ? region : identifyRegion(rom, size, name));
+	md.mega32X = loading32x;
+	md.region = (u8) (region >= 0 ? region : md.mega32X ? identifyRegion32x(rom, size) : identifyRegion(rom, size, name));
 	md.frequency = md.region == MD_PAL ? 4433618.75 * 12.0 : 315.0 / 88.0 * 1000000.0 * 15.0;
-	md.cpu.minCyclesBetweenSyncs = 0;
+	// With a 32X the 68000 lets the parts it doesn't talk to all the time catch up less often.
+	md.cpu.minCyclesBetweenSyncs = md.mega32X ? 14 : 0;
 
 	struct MdCart* c = &md.cart;
 	u8* image = malloc(size > 4 << 20 ? size : 4 << 20);
 	memcpy(image, rom, size);
-	identifyStorage(image, &size);
+	if (md.mega32X) {
+		identifyStorage32x(image, size);
+	} else {
+		identifyStorage(image, &size);
+	}
 	c->romSize = (u32) (size >> 1);
 	c->romMask = roundUp(c->romSize) - 1;
 	c->rom = malloc(sizeof(u16) * (c->romMask + 1));
@@ -1025,6 +1139,14 @@ bool mdLoad(const u8* rom, size_t size, const char* name, int region) {
 	md.ports[0].select = md.ports[1].select = 1;
 	mdPower(false);
 	return true;
+}
+
+bool mdLoad32x(const u8* rom, size_t size, const char* name, const u8* vectors, const u8* master, const u8* slave, int region) {
+	m32xLoad(vectors, master, slave);
+	loading32x = true;
+	bool loaded = mdLoad(rom, size, name, region);
+	loading32x = false;
+	return loaded;
 }
 
 static u32 crc32(const u8* data, size_t size) {
@@ -1135,6 +1257,11 @@ u32 mdColor(u32 index) {
 		{130, 144, 158, 172, 187, 206, 228, 255},  // highlight
 		{0},
 	};
+	if (index >= 1 << 15) {
+		// a 32X pixel: five bits each of red, green and blue
+		u32 r = index & 31, g = index >> 5 & 31, b = index >> 10 & 31;
+		return (r << 3 | r >> 2) << 16 | (g << 3 | g >> 2) << 8 | (b << 3 | b >> 2);
+	}
 	u32 mode = index >> 9 & 3;
 	return (u32) lookup[mode][index & 7] << 16 | (u32) lookup[mode][index >> 3 & 7] << 8 | lookup[mode][index >> 6 & 7];
 }

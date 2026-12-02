@@ -1,0 +1,1247 @@
+/* Copyright (c) 2004-2025 ares team, Near et al
+ * Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ * Ported from ares (ISC); see LICENSES/ISC-ares.txt. */
+#include "m32x.h"
+
+#include "md.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+// Sega 32X (ares/md/m32x).
+//
+// In ares the two SH-2s are threads that hand over to each other every ten clocks or more and to the
+// 68000 every fifty or more, wherever in an instruction that falls. Here the 68000 runs the show
+// (m32xSync), and an SH-2 that has to hand over leaves by longjmp. When it is next run, the unit it was
+// in (an instruction with what follows it, or an interrupt) starts again with the registers it began
+// with: what it already did to the world isn't done again, what it already saw of the world is read back
+// from a log, and the clock step it stopped in carries on from where it stopped. So everything outside
+// the registers is reached through SH2_OBSERVE (seen once) and SH2_ONCE (done once), here and in the
+// processor's own code (sh2.inc).
+
+struct M32x m32x;
+
+#define CPU(S) ((struct M32xCpu*) (S))
+
+static inline u64 logged(struct M32xCpu* c, u64 value) {
+	if (c->at >= M32X_LOG) {
+		abort();
+	}
+	c->log[c->at] = value;
+	c->done = ++c->at;
+	return value;
+}
+
+static void step(struct M32xCpu* c, u32 clocks);
+static u32 busReadByte(struct M32xCpu* c, u32 address);
+static u32 busReadWord(struct M32xCpu* c, u32 address);
+static u32 busReadLong(struct M32xCpu* c, u32 address);
+static void busWriteByte(struct M32xCpu* c, u32 address, u32 data);
+static void busWriteWord(struct M32xCpu* c, u32 address, u32 data);
+static void busWriteLong(struct M32xCpu* c, u32 address, u32 data);
+
+#define SH2_OBSERVE(S, expression) (CPU(S)->at < CPU(S)->done ? CPU(S)->log[CPU(S)->at++] : logged(CPU(S), (u64) (expression)))
+#define SH2_ONCE(S, statement) \
+	do { \
+		if (CPU(S)->at < CPU(S)->done) { \
+			CPU(S)->at++; \
+		} else { \
+			statement; \
+			CPU(S)->done = ++CPU(S)->at; \
+		} \
+	} while (0)
+#define SH2_STEP(S, clocks) step(CPU(S), clocks)
+#define SH2_BUS_READ_BYTE(S, address) busReadByte(CPU(S), address)
+#define SH2_BUS_READ_WORD(S, address) busReadWord(CPU(S), address)
+#define SH2_BUS_READ_LONG(S, address) busReadLong(CPU(S), address)
+#define SH2_BUS_WRITE_BYTE(S, address, data) busWriteByte(CPU(S), address, data)
+#define SH2_BUS_WRITE_WORD(S, address, data) busWriteWord(CPU(S), address, data)
+#define SH2_BUS_WRITE_LONG(S, address, data) busWriteLong(CPU(S), address, data)
+#include "../sh2.inc"
+
+#define SET(data, lo, hi, value) ((data) = (u16) (((data) & ~(((1u << ((hi) - (lo) + 1)) - 1) << (lo))) | ((u32) (value) & ((1u << ((hi) - (lo) + 1)) - 1)) << (lo)))
+
+// The queues: the 68000's words for an SH-2's DMA, and each sound channel's three samples.
+
+static bool dreqEmpty(void) {
+	return m32x.dreq.fifoCount == 0;
+}
+
+static bool dreqFull(void) {
+	return m32x.dreq.fifoCount == 8;
+}
+
+static void dreqFlush(void) {
+	m32x.dreq.fifoAt = m32x.dreq.fifoCount = 0;
+}
+
+static bool pwmEmpty(const struct M32xFifo* f) {
+	return f->count == 0;
+}
+
+static bool pwmFull(const struct M32xFifo* f) {
+	return f->count == 3;
+}
+
+static i16 pwmRead(struct M32xFifo* f) {
+	if (f->count) {
+		f->last = f->data[f->at];
+		f->at = (f->at + 1) % 3;
+		f->count--;
+	}
+	return f->last;
+}
+
+static void pwmWrite(struct M32xFifo* f, u16 latch) {
+	if (pwmFull(f)) {
+		pwmRead(f);  // the oldest goes
+	}
+	f->data[(f->at + f->count) % 3] = (i16) (((latch & 0xfff) ^ 0x800) - 0x800);
+	f->count++;
+}
+
+// The frame buffers.
+
+static void selectFramebuffer(unsigned select) {
+	m32x.vdp.framebufferSelect = (u8) select;
+	if (!m32x.vdp.vblank && m32x.vdp.latch.mode) {
+		return;
+	}
+	m32x.vdp.framebufferActive = (u8) select;
+	m32x.vdp.fbram = 0x10000 * (select == 0);
+	m32x.vdp.bbram = 0x10000 * (select == 1);
+}
+
+// The one drawn on can't be reached while a swap is waiting for the vertical blank or a fill is going.
+static bool framebufferEngaged(void) {
+	return (m32x.vdp.latch.mode != 0 && m32x.vdp.framebufferSelect != m32x.vdp.framebufferActive) || m32x.vdp.framebufferWait > 0;
+}
+
+static bool paletteEngaged(void) {
+	return !m32x.vdp.vblank && !m32x.vdp.hblank && (m32x.vdp.latch.mode & 1);
+}
+
+static void fill(void) {
+	if (m32x.vdp.framebufferWait > 0) {
+		return;
+	}
+	m32x.vdp.framebufferWait = 7 + 3 * (m32x.vdp.autofillLength + 1);
+	for (u32 repeat = 0; repeat < 1u + m32x.vdp.autofillLength; ++repeat) {
+		m32x.vdp.dram[m32x.vdp.bbram + m32x.vdp.autofillAddress] = m32x.vdp.autofillData;
+		m32x.vdp.autofillAddress = (u16) ((m32x.vdp.autofillAddress & 0xff00) | ((m32x.vdp.autofillAddress + 1) & 0xff));
+	}
+}
+
+static inline void plot(u32* output, u16 color) {
+	unsigned throughbit = color >> 15;
+	for (int i = 0; i < 4; ++i) {
+		unsigned backdrop = output[i] >> 11 & 1;
+		if (m32x.vdp.latch.priority == 0) {
+			if (throughbit || backdrop) {
+				output[i] = color | 1u << 15;
+			}
+		} else if (!throughbit || backdrop) {
+			output[i] = color | 1u << 15;
+		}
+	}
+}
+
+// A line of the picture, over the Mega Drive's: four of its dots to a pixel.
+void m32xScanline(u32* pixels, u32 y) {
+	if (y >= (m32x.vdp.latch.lines ? 240u : 224u)) {
+		return;
+	}
+	const u16* fbram = &m32x.vdp.dram[m32x.vdp.fbram];
+	u16 address = fbram[y];
+	if (m32x.vdp.latch.mode == 1) {
+		for (u32 x = 0; x < 320; ++x) {
+			u16 word = fbram[(address + ((x + m32x.vdp.latch.dotshift) >> 1)) & 0xffff];
+			u8 color = (x + m32x.vdp.latch.dotshift) & 1 ? (u8) word : (u8) (word >> 8);
+			plot(&pixels[x * 4], m32x.vdp.cram[color]);
+		}
+	} else if (m32x.vdp.latch.mode == 2) {
+		for (u32 x = 0; x < 320; ++x) {
+			plot(&pixels[x * 4], fbram[address++]);
+		}
+	} else if (m32x.vdp.latch.mode == 3) {
+		for (u32 x = 0; x < 320;) {
+			u16 word = fbram[address++];
+			u32 length = word >> 8;
+			u16 pixel = m32x.vdp.cram[word & 0xff];
+			u32 count = length + 1 < 320 - x ? length + 1 : 320 - x;
+			for (u32 repeat = 0; repeat < count; ++repeat) {
+				plot(&pixels[x * 4], pixel);
+				x++;
+			}
+		}
+	}
+}
+
+void m32xVblank(bool line) {
+	m32x.vdp.vblank = line;
+	m32x.shm.vint.active = line;
+	m32x.shs.vint.active = line;
+	if (line) {
+		selectFramebuffer(m32x.vdp.framebufferSelect);
+	}
+}
+
+void m32xHblank(bool line) {
+	if (m32x.vdp.hblank > line) {
+		m32x.vdp.latch.mode = m32x.vdp.mode;
+		m32x.vdp.latch.lines = m32x.vdp.lines;
+		m32x.vdp.latch.priority = m32x.vdp.priority;
+		m32x.vdp.latch.dotshift = m32x.vdp.dotshift;
+	}
+	m32x.vdp.hblank = line;
+	m32x.shm.hint.active = 0;
+	m32x.shs.hint.active = 0;
+	if (line && (!m32x.vdp.vblank || m32x.io.hintVblank)) {
+		if (m32x.io.hcounter++ >= m32x.io.hperiod) {
+			m32x.io.hcounter = 0;
+			m32x.shm.hint.active = 1;
+			m32x.shs.hint.active = 1;
+		}
+	}
+}
+
+// The sound: a sample from each queue every "cycle" clocks.
+
+static double dcRemoval(double* filter, double in) {
+	filter[0] = 0.999 * filter[0] + in - filter[1];
+	filter[1] = in;
+	return filter[0];
+}
+
+static void pwmRun(void) {
+	do {
+		u32 clocks = (m32x.pwm.cycle - 1u) & 0xfff;
+		if (clocks == 0) {
+			clocks++;
+		}
+		// (A cycle of 1 stops it, and so do the two modes that aren't one.)
+		if (m32x.pwm.cycle != 1 && (((m32x.pwm.lmode ^ m32x.pwm.lmode >> 1) & 1) || ((m32x.pwm.rmode ^ m32x.pwm.rmode >> 1) & 1))) {
+			m32x.pwm.lsample = pwmRead(&m32x.pwm.lfifo);
+			m32x.pwm.rsample = pwmRead(&m32x.pwm.rfifo);
+			if (m32x.pwm.periods++ == ((m32x.pwm.timer - 1u) & 15)) {
+				m32x.pwm.periods = 0;
+				m32x.shm.pwm.active = 1;
+				m32x.shs.pwm.active = 1;
+				m32x.shm.sh.dmac.dreq[1] = m32x.pwm.dreqIRQ;
+				m32x.shs.sh.dmac.dreq[1] = m32x.pwm.dreqIRQ;
+			}
+		}
+		i32 outL = m32x.pwm.lmode == 1 ? m32x.pwm.lsample : m32x.pwm.lmode == 2 ? m32x.pwm.rsample : 0;
+		i32 outR = m32x.pwm.rmode == 1 ? m32x.pwm.rsample : m32x.pwm.rmode == 2 ? m32x.pwm.lsample : 0;
+		float left = (float) outL / (float) clocks;
+		float right = (float) outR / (float) clocks;
+		left = (float) dcRemoval(m32x.pwm.filter[0], left);
+		right = (float) dcRemoval(m32x.pwm.filter[1], right);
+		if (fabsf(left) > 1.0) {
+			left /= fabsf(left);
+		}
+		if (fabsf(right) > 1.0) {
+			right /= fabsf(right);
+		}
+		if (m32x.pwmSample) {
+			m32x.pwmSample(left, right);
+		}
+		m32x.pwm.thread.clock += m32x.pwm.thread.scalar * clocks;
+	} while (!(md.cpuThread.clock < m32x.pwm.thread.clock));
+}
+
+// An SH-2's clock moves on, and it hands over to the other one or to the 68000 if they are behind and it
+// is time to look. The stages are where it can stop.
+static void stepNow(struct M32xCpu* c, u32 clocks) {
+	if (c->stage == 0) {
+		shFrtRun(&c->sh, clocks);
+		shWdtRun(&c->sh, clocks);
+		c->thread.clock += c->thread.scalar * clocks;
+		c->cyclesUntilSh2Sync -= (i32) clocks;
+		c->cyclesUntilM68kSync -= (i32) clocks;
+		m32x.vdp.framebufferWait -= (i32) clocks < m32x.vdp.framebufferWait ? (i32) clocks : m32x.vdp.framebufferWait;
+		c->stage = 2;
+		if (c->cyclesUntilSh2Sync <= 0) {
+			c->cyclesUntilSh2Sync = 10;
+			c->stage = 1;
+		}
+	}
+	if (c->stage == 1) {
+		struct M32xCpu* other = c == &m32x.shm ? &m32x.shs : &m32x.shm;
+		if (other->thread.clock < c->thread.clock) {
+			c->waiting = &other->thread;
+			longjmp(c->yield, 1);
+		}
+		c->stage = 2;
+	}
+	if (c->stage == 2) {
+		c->stage = 4;
+		if (c->cyclesUntilM68kSync <= 0) {
+			c->cyclesUntilM68kSync = 50;
+			c->stage = 3;
+		}
+	}
+	if (c->stage == 3 && md.cpuThread.clock < c->thread.clock) {
+		c->waiting = &md.cpuThread;
+		longjmp(c->yield, 1);
+	}
+	c->stage = 0;
+}
+
+static void step(struct M32xCpu* c, u32 clocks) {
+	if (c->at < c->done) {
+		c->at++;
+		return;
+	}
+	stepNow(c, clocks);
+	c->done = ++c->at;
+}
+
+// A clock at a time for as long as something is in the way: the ROM while the 68000 has it for a DMA
+// (palette false), or the palette while the picture is being drawn (true).
+static void stall(struct M32xCpu* c, bool palette) {
+	if (c->at < c->done) {
+		c->at++;
+		return;
+	}
+	while (c->stage != 0 || (palette ? paletteEngaged() : m32x.dreq.vram)) {
+		stepNow(c, 1);
+	}
+	c->done = ++c->at;
+}
+
+// The SH-2s' registers at $4000-$43ff.
+
+static u16 readInternalRegister(struct M32xCpu* c, u32 address, u16 data) {
+	if (address == 0x4000) {
+		SET(data, 0, 0, c->pwm.enable);
+		SET(data, 1, 1, c->cmd.enable);
+		SET(data, 2, 2, c->hint.enable);
+		SET(data, 3, 3, c->vint.enable);
+		SET(data, 7, 7, m32x.io.hintVblank);
+		SET(data, 8, 8, 0);  // a cartridge is in
+		SET(data, 9, 9, m32x.io.adapterEnable);
+		SET(data, 15, 15, m32x.vdp.framebufferAccess);
+	}
+	if (address == 0x4004) {
+		SET(data, 0, 7, m32x.io.hperiod);
+	}
+	if (address == 0x4006) {
+		SET(data, 0, 0, m32x.dreq.vram);
+		SET(data, 1, 1, m32x.dreq.dma);
+		SET(data, 2, 2, m32x.dreq.active);
+		SET(data, 14, 14, dreqEmpty());
+		SET(data, 15, 15, dreqFull());
+	}
+	if (address == 0x4008) {
+		SET(data, 0, 7, m32x.dreq.source >> 16);
+	}
+	if (address == 0x400a) {
+		data = (u16) m32x.dreq.source;
+	}
+	if (address == 0x400c) {
+		SET(data, 0, 7, m32x.dreq.target >> 16);
+	}
+	if (address == 0x400e) {
+		data = (u16) m32x.dreq.target;
+	}
+	if (address == 0x4010) {
+		data = m32x.dreq.length;
+	}
+	if (address == 0x4012) {
+		if (!dreqEmpty()) {
+			data = m32x.dreq.fifo[m32x.dreq.fifoAt];
+			m32x.dreq.fifoAt = (m32x.dreq.fifoAt + 1) & 7;
+			m32x.dreq.fifoCount--;
+		}
+		m32x.shm.sh.dmac.dreq[0] = !dreqEmpty();
+		m32x.shs.sh.dmac.dreq[0] = !dreqEmpty();
+	}
+	if (address >= 0x4020 && address <= 0x402f) {
+		data = m32x.communication[address >> 1 & 7];
+	}
+	if (address == 0x4030) {
+		SET(data, 0, 1, m32x.pwm.lmode);
+		SET(data, 2, 3, m32x.pwm.rmode);
+		SET(data, 4, 4, m32x.pwm.mono);
+		SET(data, 7, 7, m32x.pwm.dreqIRQ);
+		SET(data, 8, 11, m32x.pwm.timer);
+	}
+	if (address == 0x4032) {
+		SET(data, 0, 11, m32x.pwm.cycle);
+	}
+	if (address == 0x4034) {
+		SET(data, 0, 12, m32x.pwm.lfifoLatch);
+		SET(data, 14, 14, pwmEmpty(&m32x.pwm.lfifo));
+		SET(data, 15, 15, pwmFull(&m32x.pwm.lfifo));
+	}
+	if (address == 0x4036) {
+		SET(data, 0, 12, m32x.pwm.rfifoLatch);
+		SET(data, 14, 14, pwmEmpty(&m32x.pwm.rfifo));
+		SET(data, 15, 15, pwmFull(&m32x.pwm.rfifo));
+	}
+	if (address == 0x4038) {
+		SET(data, 0, 12, m32x.pwm.mfifoLatch);
+		SET(data, 14, 14, pwmEmpty(&m32x.pwm.lfifo) && pwmEmpty(&m32x.pwm.rfifo));
+		SET(data, 15, 15, pwmFull(&m32x.pwm.lfifo) || pwmFull(&m32x.pwm.rfifo));
+	}
+	if (address == 0x4100) {
+		SET(data, 0, 1, m32x.vdp.mode);
+		SET(data, 6, 6, m32x.vdp.lines);
+		SET(data, 7, 7, m32x.vdp.priority);
+		SET(data, 15, 15, md.region != MD_PAL);
+	}
+	if (address == 0x4102) {
+		SET(data, 0, 0, m32x.vdp.dotshift);
+	}
+	if (address == 0x4104) {
+		SET(data, 0, 7, m32x.vdp.autofillLength);
+	}
+	if (address == 0x4106) {
+		data = m32x.vdp.autofillAddress;
+	}
+	if (address == 0x4108) {
+		data = m32x.vdp.autofillData;
+	}
+	if (address == 0x410a) {
+		SET(data, 0, 0, m32x.vdp.framebufferActive);
+		SET(data, 1, 1, mdVdpRefreshing() || framebufferEngaged());
+		SET(data, 13, 13, !paletteEngaged());
+		SET(data, 14, 14, m32x.vdp.hblank);
+		SET(data, 15, 15, m32x.vdp.vblank);
+	}
+	return data;
+}
+
+static u16 readInternalIO(struct M32xCpu* c, u32 address, u16 data) {
+	struct SH2* S = &c->sh;
+	step(c, 1);
+	if (address >= 0x4200 && address <= 0x43ff) {
+		if (!SH2_OBSERVE(S, m32x.vdp.framebufferAccess)) {
+			return data;
+		}
+		stall(c, true);
+		step(c, 4);
+		return (u16) SH2_OBSERVE(S, m32x.vdp.cram[address >> 1 & 0xff]);
+	}
+	return (u16) SH2_OBSERVE(S, readInternalRegister(c, address, data));
+}
+
+static void writeInternalRegister(struct M32xCpu* c, unsigned upper, unsigned lower, u32 address, u16 data) {
+	if (address == 0x4000) {
+		if (lower) {
+			c->pwm.enable = BIT(data, 0);
+			c->cmd.enable = BIT(data, 1);
+			c->hint.enable = BIT(data, 2);
+			c->vint.enable = BIT(data, 3);
+			m32x.io.hintVblank = BIT(data, 7);
+		}
+		if (upper) {
+			m32x.vdp.framebufferAccess = BIT(data, 15);
+		}
+	}
+	if (address == 0x4004 && lower) {
+		m32x.io.hperiod = (u8) data;
+		m32x.io.hcounter = 0;
+	}
+	// The interrupts' clears.
+	if (address == 0x4014) {
+		c->vres.active = 0;
+	}
+	if (address == 0x4016) {
+		c->vint.active = 0;
+	}
+	if (address == 0x4018) {
+		c->hint.active = 0;
+	}
+	if (address == 0x401a) {
+		c->cmd.active = 0;
+	}
+	if (address == 0x401c) {
+		c->pwm.active = 0;
+	}
+	if (address >= 0x4020 && address <= 0x402f) {
+		u16* word = &m32x.communication[address >> 1 & 7];
+		if (upper) {
+			*word = (u16) ((*word & 0x00ff) | (data & 0xff00));
+		}
+		if (lower) {
+			*word = (u16) ((*word & 0xff00) | (data & 0x00ff));
+		}
+	}
+	if (address == 0x4030) {
+		if (lower) {
+			m32x.pwm.lmode = BITS(data, 0, 1);
+			m32x.pwm.rmode = BITS(data, 2, 3);
+			m32x.pwm.mono = BIT(data, 4);
+			m32x.pwm.dreqIRQ = BIT(data, 7);
+			if (!m32x.pwm.dreqIRQ) {
+				m32x.shm.sh.dmac.dreq[1] = 0;
+				m32x.shs.sh.dmac.dreq[1] = 0;
+			}
+		}
+		if (upper) {
+			m32x.pwm.timer = BITS(data, 8, 11);
+			m32x.pwm.periods = 0;
+		}
+	}
+	if (address == 0x4032) {
+		if (lower) {
+			m32x.pwm.cycle = (u16) ((m32x.pwm.cycle & 0xf00) | (data & 0x0ff));
+		}
+		if (upper) {
+			m32x.pwm.cycle = (u16) ((m32x.pwm.cycle & 0x0ff) | (data & 0xf00));
+		}
+	}
+	if (address == 0x4034) {
+		if (upper) {
+			m32x.pwm.lfifoLatch = (u16) ((m32x.pwm.lfifoLatch & ~0xf00) | (data & 0xf00));
+		}
+		if (lower) {
+			m32x.pwm.lfifoLatch = (u16) ((m32x.pwm.lfifoLatch & 0xff00) | (data & 0xff));
+			pwmWrite(&m32x.pwm.lfifo, m32x.pwm.lfifoLatch);
+		}
+	}
+	if (address == 0x4036) {
+		if (upper) {
+			m32x.pwm.rfifoLatch = (u16) ((m32x.pwm.rfifoLatch & ~0xf00) | (data & 0xf00));
+		}
+		if (lower) {
+			m32x.pwm.rfifoLatch = (u16) ((m32x.pwm.rfifoLatch & 0xff00) | (data & 0xff));
+			pwmWrite(&m32x.pwm.rfifo, m32x.pwm.rfifoLatch);
+		}
+	}
+	if (address == 0x4038) {
+		if (upper) {
+			m32x.pwm.mfifoLatch = (u16) ((m32x.pwm.mfifoLatch & ~0xf00) | (data & 0xf00));
+		}
+		if (lower) {
+			m32x.pwm.mfifoLatch = (u16) ((m32x.pwm.mfifoLatch & 0xff00) | (data & 0xff));
+			pwmWrite(&m32x.pwm.lfifo, m32x.pwm.mfifoLatch);
+			pwmWrite(&m32x.pwm.rfifo, m32x.pwm.mfifoLatch);
+		}
+	}
+	// The video registers are the SH-2s' only while they have the frame buffer.
+	if (address >= 0x4100 && address <= 0x410a && !m32x.vdp.framebufferAccess) {
+		return;
+	}
+	if (address == 0x4100 && lower) {
+		m32x.vdp.mode = BITS(data, 0, 1);
+		m32x.vdp.lines = BIT(data, 6);
+		m32x.vdp.priority = BIT(data, 7);
+	}
+	if (address == 0x4102 && lower) {
+		m32x.vdp.dotshift = BIT(data, 0);
+	}
+	if (address == 0x4104 && lower) {
+		m32x.vdp.autofillLength = (u8) data;
+	}
+	if (address == 0x4106) {
+		if (upper) {
+			m32x.vdp.autofillAddress = (u16) ((m32x.vdp.autofillAddress & 0x00ff) | (data & 0xff00));
+		}
+		if (lower) {
+			m32x.vdp.autofillAddress = (u16) ((m32x.vdp.autofillAddress & 0xff00) | (data & 0x00ff));
+		}
+	}
+	if (address == 0x4108) {
+		if (upper) {
+			m32x.vdp.autofillData = (u16) ((m32x.vdp.autofillData & 0x00ff) | (data & 0xff00));
+		}
+		if (lower) {
+			m32x.vdp.autofillData = (u16) ((m32x.vdp.autofillData & 0xff00) | (data & 0x00ff));
+		}
+		fill();
+	}
+	if (address == 0x410a && lower) {
+		selectFramebuffer(BIT(data, 0));
+	}
+}
+
+static void writePalette(unsigned upper, unsigned lower, u32 address, u16 data) {
+	u16* word = &m32x.vdp.cram[address >> 1 & 0xff];
+	if (upper) {
+		*word = (u16) ((*word & 0x00ff) | (data & 0xff00));
+	}
+	if (lower) {
+		*word = (u16) ((*word & 0xff00) | (data & 0x00ff));
+	}
+}
+
+static void writeInternalIO(struct M32xCpu* c, unsigned upper, unsigned lower, u32 address, u16 data) {
+	struct SH2* S = &c->sh;
+	step(c, 1);
+	if (address >= 0x4200 && address <= 0x43ff) {
+		if (!SH2_OBSERVE(S, m32x.vdp.framebufferAccess)) {
+			return;
+		}
+		stall(c, true);
+		step(c, 4);
+		SH2_ONCE(S, writePalette(upper, lower, address, data));
+		return;
+	}
+	SH2_ONCE(S, writeInternalRegister(c, upper, lower, address, data));
+}
+
+// The SH-2s' bus.
+
+static void writeFramebuffer(unsigned upper, unsigned lower, u32 address, u16 data, bool overwrite) {
+	u16* word = &m32x.vdp.dram[m32x.vdp.bbram + (address >> 1 & 0xffff)];
+	// (In the overwrite image a zero byte leaves what is there.)
+	if (upper && (!overwrite || data >> 8)) {
+		*word = (u16) ((*word & 0x00ff) | (data & 0xff00));
+	}
+	if (lower && (!overwrite || data & 0xff)) {
+		*word = (u16) ((*word & 0xff00) | (data & 0x00ff));
+	}
+}
+
+static void writeSdram(unsigned upper, unsigned lower, u32 address, u16 data) {
+	u16* word = &m32x.sdram[address >> 1 & 0x1ffff];
+	if (upper) {
+		*word = (u16) ((*word & 0x00ff) | (data & 0xff00));
+	}
+	if (lower) {
+		*word = (u16) ((*word & 0xff00) | (data & 0x00ff));
+	}
+}
+
+static u16 readInternal(struct M32xCpu* c, unsigned upper, unsigned lower, u32 address) {
+	struct SH2* S = &c->sh;
+	if (address <= 0x00003fff) {
+		step(c, 1);
+		return c->boot[address >> 1 & c->bootMask];
+	}
+	if (address >= 0x00004000 && address <= 0x000043ff) {
+		return readInternalIO(c, address, 0);
+	}
+	if (address >= 0x02000000 && address <= 0x03ffffff) {
+		stall(c, false);
+		step(c, 6);
+		return (u16) SH2_OBSERVE(S, mdCartStandardRead(upper, lower, address & 0xffffff, 0));
+	}
+	if (address >= 0x04000000 && address <= 0x05ffffff) {
+		if (SH2_OBSERVE(S, !m32x.vdp.framebufferAccess || framebufferEngaged())) {
+			return 0;
+		}
+		step(c, 5);
+		return (u16) SH2_OBSERVE(S, m32x.vdp.dram[m32x.vdp.bbram + (address >> 1 & 0xffff)]);
+	}
+	if (address >= 0x06000000 && address <= 0x0603ffff) {
+		return (u16) SH2_OBSERVE(S, m32x.sdram[address >> 1 & 0x1ffff]);
+	}
+	return 0;
+}
+
+static void writeInternal(struct M32xCpu* c, unsigned upper, unsigned lower, u32 address, u16 data) {
+	struct SH2* S = &c->sh;
+	if (address >= 0x00004000 && address <= 0x000043ff) {
+		writeInternalIO(c, upper, lower, address, data);
+		return;
+	}
+	if (address >= 0x04000000 && address <= 0x05ffffff) {
+		address &= 0x0403ffff;
+		bool overwrite = address >= 0x04020000;
+		if (SH2_OBSERVE(S, !m32x.vdp.framebufferAccess || framebufferEngaged())) {
+			return;
+		}
+		if (!overwrite && !data && (!upper || !lower)) {
+			return;  // a zero byte doesn't go through
+		}
+		step(c, 4);
+		SH2_ONCE(S, writeFramebuffer(upper, lower, address, data, overwrite));
+		return;
+	}
+	if (address >= 0x06000000 && address <= 0x0603ffff) {
+		SH2_ONCE(S, writeSdram(upper, lower, address, data));
+	}
+}
+
+static u32 busReadByte(struct M32xCpu* c, u32 address) {
+	if (address & 1) {
+		return readInternal(c, 0, 1, address & ~1u) & 0xff;
+	}
+	return readInternal(c, 1, 0, address & ~1u) >> 8;
+}
+
+static u32 busReadWord(struct M32xCpu* c, u32 address) {
+	return readInternal(c, 1, 1, address & ~1u);
+}
+
+static u32 busReadLong(struct M32xCpu* c, u32 address) {
+	u32 data = (u32) readInternal(c, 1, 1, (address & ~3u) | 0) << 16;
+	return data | readInternal(c, 1, 1, (address & ~3u) | 2);
+}
+
+static void busWriteByte(struct M32xCpu* c, u32 address, u32 data) {
+	writeInternal(c, !(address & 1), address & 1, address & ~1u, (u16) (data << 8 | (u8) data));
+}
+
+static void busWriteWord(struct M32xCpu* c, u32 address, u32 data) {
+	writeInternal(c, 1, 1, address & ~1u, (u16) data);
+}
+
+static void busWriteLong(struct M32xCpu* c, u32 address, u32 data) {
+	writeInternal(c, 1, 1, (address & ~3u) | 0, (u16) (data >> 16));
+	writeInternal(c, 1, 1, (address & ~3u) | 2, (u16) data);
+}
+
+// The 32X's own interrupt asking now: 1 VRES, 2 VINT, 3 HINT, 4 CMD, 5 PWM.
+static unsigned irqPending(const struct M32xCpu* c) {
+	u32 mask = c->sh.regs.SR.I;
+	if (c->vres.active && c->vres.enable) {
+		return 1;
+	}
+	if (c->vint.active && c->vint.enable && mask < 12) {
+		return 2;
+	}
+	if (c->hint.active && c->hint.enable && mask < 10) {
+		return 3;
+	}
+	if (c->cmd.active && c->cmd.enable && mask < 8) {
+		return 4;
+	}
+	if (c->pwm.active && c->pwm.enable && mask < 6) {
+		return 5;
+	}
+	return 0;
+}
+
+// A unit: an interrupt taken, or an instruction with the built-in peripherals' turn after it.
+static void unit(struct M32xCpu* c) {
+	struct SH2* S = &c->sh;
+	if (!SH2_OBSERVE(S, m32x.io.adapterReset)) {
+		step(c, 1000);
+		return;
+	}
+	if (!S->regs.ID) {
+		static const u8 levels[] = { 0, 14, 12, 10, 8, 6 }, vectors[] = { 0, 71, 70, 69, 68, 67 };
+		unsigned irq = (unsigned) SH2_OBSERVE(S, irqPending(c));
+		if (irq && S->regs.PPM == SH2_BRANCH_STEP) {
+			if (irq == 1) {
+				SH2_ONCE(S, c->vres.active = 0);
+			}
+			S->regs.ET = 1;
+			shInterrupt(S, levels[irq], vectors[irq]);
+			return;
+		}
+	}
+	shInstruction(S);
+	shIntcRun(S);
+	shDmacRun(S);
+	SH2_ONCE(S, S->dmac.dreq[1] = 0);
+}
+
+// Units for ever: it leaves by longjmp, and comes back to the unit it left.
+static void run(struct M32xCpu* c) {
+	while (true) {
+		if (c->running) {
+			c->sh.regs = c->start;
+			c->sh.exceptions = c->startExceptions;
+		} else {
+			if (m32x.trace) {
+				m32x.trace(c == &m32x.shs, c->sh.regs.PC, c->sh.regs.R[0] ^ c->sh.regs.R[15] ^ c->sh.regs.PR);
+			}
+			c->start = c->sh.regs;
+			c->startExceptions = c->sh.exceptions;
+			c->running = true;
+			c->done = 0;
+		}
+		c->at = 0;
+		unit(c);
+		c->running = false;
+	}
+}
+
+// What ares's scheduler does when the 68000 switches to an SH-2: it runs, perhaps the other one runs in
+// its turn, and so on until one of them hands back to the 68000.
+static void resume(struct M32xCpu* volatile c) {
+	while (true) {
+		if (c->waiting == &md.cpuThread) {
+			if (md.cpuThread.clock < c->thread.clock) {
+				return;
+			}
+		} else if (c->waiting) {
+			struct M32xCpu* other = c == &m32x.shm ? &m32x.shs : &m32x.shm;
+			if (other->thread.clock < c->thread.clock) {
+				c = other;
+				continue;
+			}
+		}
+		c->waiting = NULL;
+		if (!setjmp(c->yield)) {
+			run(c);
+		}
+	}
+}
+
+void m32xSync(void) {
+	while (m32x.shm.thread.clock < md.cpuThread.clock) {
+		resume(&m32x.shm);
+	}
+	while (m32x.shs.thread.clock < md.cpuThread.clock) {
+		resume(&m32x.shs);
+	}
+	if (m32x.pwm.thread.clock < md.cpuThread.clock) {
+		pwmRun();
+	}
+}
+
+static void cpuReset(struct M32xCpu* c, bool reset) {
+	shPower(&c->sh, reset);
+	memset(&c->pwm, 0, sizeof(c->pwm));
+	memset(&c->cmd, 0, sizeof(c->cmd));
+	memset(&c->hint, 0, sizeof(c->hint));
+	memset(&c->vint, 0, sizeof(c->vint));
+	memset(&c->vres, 0, sizeof(c->vres));
+	c->vres.enable = 1;
+	// Whatever it was in the middle of is dropped.
+	c->running = false;
+	c->stage = 0;
+	c->waiting = NULL;
+}
+
+void m32xLoad(const u8* vectors, const u8* master, const u8* slave) {
+	for (int n = 0; n < 128; ++n) {
+		m32x.vectors[n] = (u16) (vectors[n * 2] << 8 | vectors[n * 2 + 1]);
+	}
+	for (int n = 0; n < 1024; ++n) {
+		m32x.shm.boot[n] = (u16) (master[n * 2] << 8 | master[n * 2 + 1]);
+	}
+	for (int n = 0; n < 512; ++n) {
+		m32x.shs.boot[n] = (u16) (slave[n * 2] << 8 | slave[n * 2 + 1]);
+	}
+	m32x.shm.bootMask = 1023;
+	m32x.shs.bootMask = 511;
+}
+
+void m32xPower(bool reset) {
+	memset(m32x.sdram, 0, sizeof(m32x.sdram));
+	threadFrequency(&m32x.shm.thread, md.frequency / 7.0 * 3.0);
+	threadFrequency(&m32x.shs.thread, md.frequency / 7.0 * 3.0);
+	cpuReset(&m32x.shm, reset);
+	cpuReset(&m32x.shs, reset);
+
+	memset(m32x.vdp.dram, 0, sizeof(m32x.vdp.dram));
+	memset(m32x.vdp.cram, 0, sizeof(m32x.vdp.cram));
+	m32x.vdp.mode = m32x.vdp.lines = m32x.vdp.priority = m32x.vdp.dotshift = 0;
+	memset(&m32x.vdp.latch, 0, sizeof(m32x.vdp.latch));
+	m32x.vdp.autofillLength = 0;
+	m32x.vdp.autofillAddress = m32x.vdp.autofillData = 0;
+	m32x.vdp.framebufferAccess = m32x.vdp.framebufferActive = m32x.vdp.framebufferSelect = 0;
+	m32x.vdp.framebufferWait = 0;
+	m32x.vdp.hblank = 0;
+	m32x.vdp.vblank = 1;
+	selectFramebuffer(0);
+
+	threadFrequency(&m32x.pwm.thread, md.frequency / 7.0 * 3.0);
+	m32x.pwm.lmode = m32x.pwm.rmode = m32x.pwm.mono = m32x.pwm.dreqIRQ = m32x.pwm.timer = 0;
+	m32x.pwm.cycle = 0;
+	m32x.pwm.periods = m32x.pwm.counter = 0;
+	m32x.pwm.lsample = m32x.pwm.rsample = 0;
+	m32x.pwm.lfifo.at = m32x.pwm.lfifo.count = m32x.pwm.rfifo.at = m32x.pwm.rfifo.count = 0;
+	m32x.pwm.lfifoLatch = m32x.pwm.rfifoLatch = m32x.pwm.mfifoLatch = 0;
+	memset(m32x.pwm.filter, 0, sizeof(m32x.pwm.filter));
+
+	u32 vectorLevel4 = m32x.io.vectorLevel4;
+	memset(&m32x.io, 0, sizeof(m32x.io));
+	m32x.io.adapterReset = 1;
+	m32x.io.resetEnable = 1;
+	if (reset) {
+		m32x.io.vectorLevel4 = vectorLevel4;
+	}
+	memset(&m32x.dreq, 0, sizeof(m32x.dreq));
+	memset(m32x.communication, 0, sizeof(m32x.communication));
+	m32x.shm.sh.link = &m32x.shs.sh;
+	m32x.shs.sh.link = &m32x.shm.sh;
+}
+
+// The cartridge slot as the 68000 sees it through the 32X: with the adapter on, only the vectors (and
+// the cartridge itself while the 68000 has it for a DMA).
+u16 m32xCartRead(unsigned upper, unsigned lower, u32 address, u16 data) {
+	if (!m32x.io.adapterEnable) {
+		return mdCartStandardRead(upper, lower, address, data);
+	}
+	if (address <= 0x0000ff) {
+		return m32xReadExternal(upper, lower, address, data);
+	}
+	if (m32x.dreq.vram) {
+		return mdCartStandardRead(upper, lower, address, data);
+	}
+	return data;
+}
+
+void m32xCartWrite(unsigned upper, unsigned lower, u32 address, u16 data) {
+	if (!m32x.io.adapterEnable) {
+		mdCartStandardWrite(upper, lower, address, data);
+	} else if (address <= 0x0000ff) {
+		m32xWriteExternal(upper, lower, address, data);
+	} else if (m32x.dreq.vram) {
+		mdCartStandardWrite(upper, lower, address, data);
+	}
+}
+
+// The 68000's side: the vectors, the frame buffer at $840000 and the cartridge at $880000 and $900000.
+
+u16 m32xReadExternal(unsigned upper, unsigned lower, u32 address, u16 data) {
+	if (!m32x.io.adapterEnable) {
+		return data;
+	}
+	if (address <= 0x0000ff) {
+		if (address == 0x70) {
+			return (u16) (m32x.io.vectorLevel4 >> 16);
+		}
+		if (address == 0x72) {
+			return (u16) m32x.io.vectorLevel4;
+		}
+		return m32x.vectors[address >> 1];
+	}
+	if (address >= 0x840000 && address <= 0x87ffff) {
+		if (m32x.vdp.framebufferAccess || framebufferEngaged()) {
+			return data;
+		}
+		return m32x.vdp.dram[m32x.vdp.bbram + (address >> 1 & 0xffff)];
+	}
+	if (address >= 0x880000 && address <= 0x8fffff) {
+		if (!m32x.dreq.vram) {
+			return mdCartStandardRead(upper, lower, address & 0x7ffff, data);
+		}
+	}
+	if (address >= 0x900000 && address <= 0x9fffff) {
+		if (!m32x.dreq.vram) {
+			return mdCartStandardRead(upper, lower, m32x.io.romBank * 0x100000u | (address & 0x0fffff), data);
+		}
+	}
+	return data;
+}
+
+void m32xWriteExternal(unsigned upper, unsigned lower, u32 address, u16 data) {
+	if (!m32x.io.adapterEnable) {
+		return;
+	}
+	if (address <= 0x0000ff) {
+		if (address == 0x70 && upper) {
+			m32x.io.vectorLevel4 = (m32x.io.vectorLevel4 & 0x00ffffff) | (u32) (data >> 8) << 24;
+		}
+		if (address == 0x70 && lower) {
+			m32x.io.vectorLevel4 = (m32x.io.vectorLevel4 & 0xff00ffff) | (u32) (data & 0xff) << 16;
+		}
+		if (address == 0x72 && upper) {
+			m32x.io.vectorLevel4 = (m32x.io.vectorLevel4 & 0xffff00ff) | (u32) (data & 0xff00);
+		}
+		if (address == 0x72 && lower) {
+			m32x.io.vectorLevel4 = (m32x.io.vectorLevel4 & 0xffffff00) | (data & 0xff);
+		}
+		return;
+	}
+	if (address >= 0x840000 && address <= 0x87ffff) {
+		bool overwrite = address >= 0x860000;
+		if (m32x.vdp.framebufferAccess || framebufferEngaged()) {
+			return;
+		}
+		if (!overwrite && !data && (!upper || !lower)) {
+			return;
+		}
+		writeFramebuffer(upper, lower, address, data, overwrite);
+		return;
+	}
+	if (address >= 0x900000 && address <= 0x9fffff) {
+		if (!m32x.dreq.vram) {
+			mdCartStandardWrite(upper, lower, m32x.io.romBank * 0x100000u | (address & 0x0fffff), data);
+		}
+	}
+}
+
+u16 m32xReadExternalIO(unsigned upper, unsigned lower, u32 address, u16 data) {
+	if (address >= 0xa130ec && address <= 0xa130ef) {
+		if (address == 0xa130ec && upper) {
+			SET(data, 8, 15, 'M');
+		}
+		if (address == 0xa130ec && lower) {
+			SET(data, 0, 7, 'A');
+		}
+		if (address == 0xa130ee && upper) {
+			SET(data, 8, 15, 'R');
+		}
+		if (address == 0xa130ee && lower) {
+			SET(data, 0, 7, 'S');
+		}
+	}
+	if (address == 0xa15100) {
+		data = (u16) (m32x.io.adapterEnable | m32x.io.adapterReset << 1 | m32x.io.resetEnable << 7 | m32x.vdp.framebufferAccess << 15);
+	}
+	if (address == 0xa15102) {
+		data = (u16) (m32x.shm.cmd.active | m32x.shs.cmd.active << 1);
+	}
+	if (address == 0xa15104) {
+		data = m32x.io.romBank;
+	}
+	if (address == 0xa15106) {
+		data = (u16) (m32x.dreq.vram | m32x.dreq.dma << 1 | m32x.dreq.active << 2 | dreqFull() << 7);
+	}
+	if (address == 0xa15108) {
+		SET(data, 0, 7, m32x.dreq.source >> 16);
+	}
+	if (address == 0xa1510a) {
+		data = (u16) m32x.dreq.source;
+	}
+	if (address == 0xa1510c) {
+		SET(data, 0, 7, m32x.dreq.target >> 16);
+	}
+	if (address == 0xa1510e) {
+		data = (u16) m32x.dreq.target;
+	}
+	if (address == 0xa15110) {
+		data = m32x.dreq.length;
+	}
+	if (address == 0xa15114 || address == 0xa15116 || address == 0xa15118 || address == 0xa1511c || address == 0xa1511e) {
+		data = 0;
+	}
+	if (address == 0xa1511a) {
+		data = m32x.io.cartridgeMode;
+	}
+	if (address >= 0xa15120 && address <= 0xa1512f) {
+		data = m32x.communication[address >> 1 & 7];
+	}
+	if (address == 0xa15130) {
+		SET(data, 0, 1, m32x.pwm.lmode);
+		SET(data, 2, 3, m32x.pwm.rmode);
+		SET(data, 4, 4, m32x.pwm.mono);
+		SET(data, 7, 7, m32x.pwm.dreqIRQ);
+		SET(data, 8, 11, m32x.pwm.timer);
+	}
+	if (address == 0xa15132) {
+		SET(data, 0, 11, m32x.pwm.cycle);
+	}
+	if (address == 0xa15134) {
+		SET(data, 0, 12, m32x.pwm.lfifoLatch);
+		SET(data, 14, 14, pwmEmpty(&m32x.pwm.lfifo));
+		SET(data, 15, 15, pwmFull(&m32x.pwm.lfifo));
+	}
+	if (address == 0xa15136) {
+		SET(data, 0, 12, m32x.pwm.rfifoLatch);
+		SET(data, 14, 14, pwmEmpty(&m32x.pwm.rfifo));
+		SET(data, 15, 15, pwmFull(&m32x.pwm.rfifo));
+	}
+	if (address == 0xa15138) {
+		SET(data, 0, 12, m32x.pwm.mfifoLatch);
+		SET(data, 14, 14, pwmEmpty(&m32x.pwm.lfifo) && pwmEmpty(&m32x.pwm.rfifo));
+		SET(data, 15, 15, pwmFull(&m32x.pwm.lfifo) || pwmFull(&m32x.pwm.rfifo));
+	}
+	if (address == 0xa15180) {
+		SET(data, 0, 1, m32x.vdp.mode);
+		SET(data, 6, 6, m32x.vdp.lines);
+		SET(data, 7, 7, m32x.vdp.priority);
+		SET(data, 15, 15, md.region != MD_PAL);
+	}
+	if (address == 0xa15182) {
+		SET(data, 0, 0, m32x.vdp.dotshift);
+	}
+	if (address == 0xa15184) {
+		SET(data, 0, 7, m32x.vdp.autofillLength);
+	}
+	if (address == 0xa15186) {
+		data = m32x.vdp.autofillAddress;
+	}
+	if (address == 0xa15188) {
+		data = m32x.vdp.autofillData;
+	}
+	if (address == 0xa1518a) {
+		SET(data, 0, 0, m32x.vdp.framebufferActive);
+		SET(data, 1, 1, mdVdpRefreshing() || framebufferEngaged());
+		SET(data, 2, 12, 0);
+		SET(data, 13, 13, !paletteEngaged());
+		SET(data, 14, 14, m32x.vdp.hblank);
+		SET(data, 15, 15, m32x.vdp.vblank);
+	}
+	if (address >= 0xa15200 && address <= 0xa153ff) {
+		if (m32x.vdp.framebufferAccess) {
+			return data;
+		}
+		// (ares waits for ever here if it isn't the 68000 asking.)
+		while (paletteEngaged() && md.active == MD_ACTIVE_CPU) {
+			mdCpuWait(1);
+		}
+		data = m32x.vdp.cram[address >> 1 & 0xff];
+	}
+	return data;
+}
+
+void m32xWriteExternalIO(unsigned upper, unsigned lower, u32 address, u16 data) {
+	if (address == 0xa15100) {
+		if (lower) {
+			m32x.io.adapterEnable = BIT(data, 0);
+			if (BIT(data, 1) == 0) {
+				cpuReset(&m32x.shm, true);
+				cpuReset(&m32x.shs, true);
+			}
+			m32x.io.adapterReset = BIT(data, 1);
+		}
+		if (upper) {
+			m32x.vdp.framebufferAccess = BIT(data, 15);
+		}
+	}
+	if (address == 0xa15102 && lower) {
+		m32x.shm.cmd.active = BIT(data, 0);
+		m32x.shs.cmd.active = BIT(data, 1);
+	}
+	if (address == 0xa15104 && lower) {
+		m32x.io.romBank = BITS(data, 0, 1);
+	}
+	if (address == 0xa15106 && lower) {
+		m32x.dreq.vram = BIT(data, 0);
+		m32x.dreq.dma = BIT(data, 1);
+		if (m32x.dreq.active > BIT(data, 2)) {
+			// (One game needs a moment between its last word and the queue being emptied.)
+			if (md.active == MD_ACTIVE_CPU) {
+				mdCpuWait(1);
+			}
+			dreqFlush();
+			m32x.shm.sh.dmac.dreq[0] = 0;
+			m32x.shs.sh.dmac.dreq[0] = 0;
+		}
+		m32x.dreq.active = BIT(data, 2);
+	}
+	if (address == 0xa15108 && lower) {
+		m32x.dreq.source = (m32x.dreq.source & 0x00ffff) | (u32) (data & 0xff) << 16;
+	}
+	if (address == 0xa1510a) {
+		if (upper) {
+			m32x.dreq.source = (m32x.dreq.source & 0xff00ff) | (data & 0xff00u);
+		}
+		if (lower) {
+			m32x.dreq.source = (m32x.dreq.source & 0xffff00) | (data & 0x00ffu);
+		}
+	}
+	if (address == 0xa1510c && lower) {
+		m32x.dreq.target = (m32x.dreq.target & 0x00ffff) | (u32) (data & 0xff) << 16;
+	}
+	if (address == 0xa1510e) {
+		if (upper) {
+			m32x.dreq.target = (m32x.dreq.target & 0xff00ff) | (data & 0xff00u);
+		}
+		if (lower) {
+			m32x.dreq.target = (m32x.dreq.target & 0xffff00) | (data & 0x00ffu);
+		}
+	}
+	if (address == 0xa15110) {
+		if (upper) {
+			m32x.dreq.length = (u16) ((m32x.dreq.length & 0x00ff) | (data & 0xff00));
+		}
+		if (lower) {
+			m32x.dreq.length = (u16) ((m32x.dreq.length & 0xff00) | (data & 0x00fc));
+		}
+	}
+	if (address == 0xa15112) {
+		if (m32x.dreq.active && !dreqFull()) {
+			m32x.dreq.fifo[(m32x.dreq.fifoAt + m32x.dreq.fifoCount) & 7] = data;
+			m32x.dreq.fifoCount++;
+			if (!--m32x.dreq.length) {
+				m32x.dreq.active = 0;
+			}
+			m32x.shm.sh.dmac.dreq[0] = !dreqEmpty();
+			m32x.shs.sh.dmac.dreq[0] = !dreqEmpty();
+		}
+	}
+	if (address == 0xa1511a && lower) {
+		m32x.io.cartridgeMode = BIT(data, 0);
+	}
+	if (address >= 0xa15120 && address <= 0xa1512f) {
+		u16* word = &m32x.communication[address >> 1 & 7];
+		if (lower) {
+			*word = (u16) ((*word & 0xff00) | (data & 0x00ff));
+		}
+		if (upper) {
+			*word = (u16) ((*word & 0x00ff) | (data & 0xff00));
+		}
+	}
+	// The 68000 can't set the sound's interrupt rate.
+	if (address == 0xa15130 && lower) {
+		m32x.pwm.lmode = BITS(data, 0, 1);
+		m32x.pwm.rmode = BITS(data, 2, 3);
+		m32x.pwm.mono = BIT(data, 4);
+	}
+	if (address == 0xa15132) {
+		if (lower) {
+			m32x.pwm.cycle = (u16) ((m32x.pwm.cycle & 0xf00) | (data & 0x0ff));
+		}
+		if (upper) {
+			m32x.pwm.cycle = (u16) ((m32x.pwm.cycle & 0x0ff) | (data & 0xf00));
+		}
+	}
+	if (address == 0xa15134) {
+		if (upper) {
+			m32x.pwm.lfifoLatch = (u16) ((m32x.pwm.lfifoLatch & ~0xf00) | (data & 0xf00));
+		}
+		if (lower) {
+			m32x.pwm.lfifoLatch = (u16) ((m32x.pwm.lfifoLatch & 0xff00) | (data & 0xff));
+			pwmWrite(&m32x.pwm.lfifo, m32x.pwm.lfifoLatch);
+		}
+	}
+	if (address == 0xa15136) {
+		if (upper) {
+			m32x.pwm.rfifoLatch = (u16) ((m32x.pwm.rfifoLatch & ~0xf00) | (data & 0xf00));
+		}
+		if (lower) {
+			m32x.pwm.rfifoLatch = (u16) ((m32x.pwm.rfifoLatch & 0xff00) | (data & 0xff));
+			pwmWrite(&m32x.pwm.rfifo, m32x.pwm.rfifoLatch);
+		}
+	}
+	if (address == 0xa15138) {
+		if (upper) {
+			m32x.pwm.mfifoLatch = (u16) ((m32x.pwm.mfifoLatch & ~0xf00) | (data & 0xf00));
+		}
+		if (lower) {
+			m32x.pwm.mfifoLatch = (u16) ((m32x.pwm.mfifoLatch & 0xff00) | (data & 0xff));
+			pwmWrite(&m32x.pwm.lfifo, m32x.pwm.mfifoLatch);
+			pwmWrite(&m32x.pwm.rfifo, m32x.pwm.mfifoLatch);
+		}
+	}
+	// The video registers are the 68000's only while the SH-2s don't have the frame buffer.
+	if (address >= 0xa15180 && address <= 0xa1518a && m32x.vdp.framebufferAccess) {
+		return;
+	}
+	if (address == 0xa15180 && lower) {
+		m32x.vdp.mode = BITS(data, 0, 1);
+		m32x.vdp.lines = BIT(data, 6);
+		m32x.vdp.priority = BIT(data, 7);
+	}
+	if (address == 0xa15182 && lower) {
+		m32x.vdp.dotshift = BIT(data, 0);
+	}
+	if (address == 0xa15184 && lower) {
+		m32x.vdp.autofillLength = (u8) data;
+	}
+	if (address == 0xa15186) {
+		if (upper) {
+			m32x.vdp.autofillAddress = (u16) ((m32x.vdp.autofillAddress & 0x00ff) | (data & 0xff00));
+		}
+		if (lower) {
+			m32x.vdp.autofillAddress = (u16) ((m32x.vdp.autofillAddress & 0xff00) | (data & 0x00ff));
+		}
+	}
+	if (address == 0xa15188) {
+		if (upper) {
+			m32x.vdp.autofillData = (u16) ((m32x.vdp.autofillData & 0x00ff) | (data & 0xff00));
+		}
+		if (lower) {
+			m32x.vdp.autofillData = (u16) ((m32x.vdp.autofillData & 0xff00) | (data & 0x00ff));
+		}
+		fill();
+	}
+	if (address == 0xa1518a && lower) {
+		selectFramebuffer(BIT(data, 0));
+	}
+	if (address >= 0xa15200 && address <= 0xa153ff) {
+		if (m32x.vdp.framebufferAccess) {
+			return;
+		}
+		while (paletteEngaged() && md.active == MD_ACTIVE_CPU) {
+			mdCpuWait(1);
+		}
+		writePalette(upper, lower, address, data);
+	}
+}

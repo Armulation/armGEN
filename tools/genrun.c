@@ -9,6 +9,7 @@
 // chip's samples as 16-bit, in <prefix>.<chip>), INPUT=1 (buttons pressed on a schedule), RAWOUT and
 // RAWFRAME (one frame's canvas), REGION (NTSC-U, NTSC-J or PAL instead of the game's first choice),
 // PPMOUT (the last frame as a picture)
+#include "../src/md/m32x.h"
 #include "../src/md/mcd.h"
 #include "../src/md/md.h"
 #include "../src/ms/ms.h"
@@ -128,7 +129,44 @@ static void subTraceCall(u32 pc, u32 extra) {
 	}
 }
 
-static int megaDrive(const char* path, uint64_t count, bool cd) {
+// 32x: BIOSDIR has 32X_G_BIOS.BIN, 32X_M_BIOS.BIN and 32X_S_BIOS.BIN. SHLOG: a line per frame for the two
+// SH-2s, as PCLOG's; SHTRACE with PCFRAME: every unit of theirs in that frame.
+static FILE* pwmOut;
+static uint64_t pwmSamples;
+static FILE* shLog;
+static FILE* shTrace;
+static uint64_t shCount, shHash = 14695981039346656037ull;
+
+static void m32xPwmSample(double left, double right) {
+	sample(pwmOut, left);
+	sample(pwmOut, right);
+	++pwmSamples;
+}
+
+static void shTraceCall(int slave, u32 pc, u32 extra) {
+	shCount++;
+	shHash = (shHash ^ pc ^ (u32) slave << 31) * 1099511628211ull;
+	shHash = (shHash ^ extra) * 1099511628211ull;
+	if (pcTracing && shTrace) {
+		fprintf(shTrace, "%c %08x %08x\n", slave ? 's' : 'm', pc, extra);
+	}
+}
+
+static bool readFile(const char* directory, const char* name, u8* data, size_t size) {
+	char path[4096];
+	snprintf(path, sizeof(path), "%s/%s", directory, name);
+	FILE* file = fopen(path, "rb");
+	bool const read = file && fread(data, 1, size, file) == size;
+	if (file) {
+		fclose(file);
+	}
+	if (!read) {
+		fprintf(stderr, "can't read %s\n", path);
+	}
+	return read;
+}
+
+static int megaDrive(const char* path, uint64_t count, bool cd, bool m32) {
 	static u8 rom[64 << 20];
 	static u8 bios[1 << 20];
 	size_t size = 0;
@@ -186,7 +224,29 @@ static int megaDrive(const char* path, uint64_t count, bool cd) {
 		mcd.trace = subTraceCall;
 	}
 	const char* name = strrchr(path, '/') ? strrchr(path, '/') + 1 : path;
-	if (cd) {
+	if (m32) {
+		static u8 vectors[256], master[2048], slave[1024];
+		const char* directory = getenv("BIOSDIR") ? getenv("BIOSDIR") : ".";
+		if (!readFile(directory, "32X_G_BIOS.BIN", vectors, sizeof(vectors)) || !readFile(directory, "32X_M_BIOS.BIN", master, sizeof(master))
+		    || !readFile(directory, "32X_S_BIOS.BIN", slave, sizeof(slave))) {
+			return 1;
+		}
+		m32x.pwmSample = m32xPwmSample;
+		shLog = getenv("SHLOG") ? fopen(getenv("SHLOG"), "w") : NULL;
+		shTrace = getenv("SHTRACE") ? fopen(getenv("SHTRACE"), "w") : NULL;
+		if (shLog || shTrace) {
+			m32x.trace = shTraceCall;
+		}
+		if (getenv("AUDIOOUT")) {
+			char out[4096];
+			snprintf(out, sizeof(out), "%s.PWM", getenv("AUDIOOUT"));
+			pwmOut = fopen(out, "wb");
+		}
+		if (!mdLoad32x(rom, size, name, vectors, master, slave, region)) {
+			fprintf(stderr, "can't load the game\n");
+			return 1;
+		}
+	} else if (cd) {
 		const char* discPath = cart ? getenv("DISC") : path;
 		struct Disc* disc = discOpen(discPath);
 		if (!disc) {
@@ -271,6 +331,9 @@ static int megaDrive(const char* path, uint64_t count, bool cd) {
 		if (subLog) {
 			fprintf(subLog, "%llu %llu %016llx\n", (unsigned long long) (frame + 1), (unsigned long long) subCount, (unsigned long long) subHash);
 		}
+		if (shLog) {
+			fprintf(shLog, "%llu %llu %016llx\n", (unsigned long long) (frame + 1), (unsigned long long) shCount, (unsigned long long) shHash);
+		}
 		subCount = 0, subHash = 14695981039346656037ull;
 		videoHash = fnv(14695981039346656037ull, md.shown, pixels * sizeof(u32));
 		if (frameLog) {
@@ -303,6 +366,9 @@ static int megaDrive(const char* path, uint64_t count, bool cd) {
 	       (unsigned long long) audioHash, (unsigned long long) psgSamples, (unsigned long long) opnSamples);
 	if (cd) {
 		printf(" PCM=%llu CD-DA=%llu", (unsigned long long) pcmSamples, (unsigned long long) cddaSamples);
+	}
+	if (m32) {
+		printf(" PWM=%llu", (unsigned long long) pwmSamples);
 	}
 	if (mdPlusSamples) {
 		printf(" MD+=%llu", (unsigned long long) mdPlusSamples);
@@ -381,14 +447,14 @@ static int sg1000(const char* path, uint64_t count) {
 
 int main(int argc, char** argv) {
 	if (argc != 4) {
-		fprintf(stderr, "usage: genrun ms|gg|md|mcd|sg game frames\n");
+		fprintf(stderr, "usage: genrun ms|gg|md|mcd|32x|sg game frames\n");
 		return 2;
 	}
 	if (!strcmp(argv[1], "sg")) {
 		return sg1000(argv[2], strtoull(argv[3], NULL, 10));
 	}
-	if (!strcmp(argv[1], "md") || !strcmp(argv[1], "mcd")) {
-		return megaDrive(argv[2], strtoull(argv[3], NULL, 10), argv[1][1] == 'c');
+	if (!strcmp(argv[1], "md") || !strcmp(argv[1], "mcd") || !strcmp(argv[1], "32x")) {
+		return megaDrive(argv[2], strtoull(argv[3], NULL, 10), argv[1][1] == 'c', argv[1][0] == '3');
 	}
 	bool const gg = !strcmp(argv[1], "gg");
 	FILE* file = fopen(argv[2], "rb");

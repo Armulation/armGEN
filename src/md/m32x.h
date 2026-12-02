@@ -1,0 +1,119 @@
+/* Copyright (c) 2004-2025 ares team, Near et al
+ * Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ * Ported from ares (ISC); see LICENSES/ISC-ares.txt. */
+#ifndef ARMGEN_M32X_H
+#define ARMGEN_M32X_H
+
+#include "../sh2.h"
+
+#include <setjmp.h>
+
+// Sega 32X: two SH-2s, a frame buffer drawn over the Mega Drive's picture, and two channels of
+// pulse-width sound (ares/md/m32x).
+
+#define M32X_LOG 256
+
+struct M32xIrq {
+	u8 enable, active;
+};
+
+// One of the two processors, with what it takes to stop it in the middle of an instruction and run that
+// instruction again from its start later (m32x.c).
+struct M32xCpu {
+	struct SH2 sh;  // first: the SH-2's code is handed this
+	struct Thread thread;
+	u16 boot[1024];
+	u32 bootMask;
+	struct M32xIrq pwm, cmd, hint, vint, vres;
+	i32 cyclesUntilSh2Sync, cyclesUntilM68kSync;
+
+	struct SH2Registers start;  // the registers when the unit under way began
+	u32 startExceptions;
+	bool running;            // a unit is under way
+	u32 done, at;            // the events it has finished; the one this run of it is at
+	u32 stage;               // where the event under way stopped (0: not started)
+	struct Thread* waiting;  // the part it stopped to let catch up
+	u64 log[M32X_LOG];       // what its finished events saw
+	jmp_buf yield;
+};
+
+struct M32xFifo {
+	i16 data[3];  // 12 bits, signed
+	u32 at, count;
+	i16 last;
+};
+
+struct M32x {
+	u16 vectors[128];
+	u16 sdram[0x20000];
+	struct M32xCpu shm, shs;  // master and slave
+
+	struct {
+		u16 dram[0x20000];  // two frame buffers
+		u16 cram[256];
+		u32 fbram, bbram;  // where in dram the one shown and the one drawn on start
+		u8 mode;           // 0 blank, 1 packed, 2 direct, 3 run-length
+		u8 lines;          // 0: 224, 1: 240
+		u8 priority;       // 0: the Mega Drive's picture in front, 1: the 32X's
+		u8 dotshift;
+		u8 autofillLength;
+		u16 autofillAddress, autofillData;
+		u8 framebufferAccess, framebufferActive, framebufferSelect;
+		i32 framebufferWait;
+		u8 hblank, vblank;
+		struct {
+			u8 mode, lines, priority, dotshift;
+		} latch;
+	} vdp;
+
+	struct {
+		struct Thread thread;
+		struct M32xFifo lfifo, rfifo;
+		u8 lmode, rmode, mono, dreqIRQ, timer;
+		u16 cycle;  // 12 bits
+		u32 periods, counter;
+		i16 lsample, rsample;
+		u16 lfifoLatch, rfifoLatch, mfifoLatch;
+		double filter[2][2];  // the DC filters' x and y
+	} pwm;
+
+	struct {
+		u32 vectorLevel4;
+		u8 adapterEnable, adapterReset, resetEnable;
+		u8 romBank;
+		u8 cartridgeMode;
+		u8 hperiod, hcounter, hintVblank;
+	} io;
+
+	struct {
+		u8 vram, dma, active;
+		u32 source, target;  // 24 bits
+		u16 length;
+		u16 fifo[8];
+		u32 fifoAt, fifoCount;
+	} dreq;
+
+	u16 communication[8];
+
+	void (*pwmSample)(double left, double right);
+	void (*trace)(int slave, u32 pc, u32 hash);
+};
+
+extern struct M32x m32x;
+
+void m32xLoad(const u8* vectors, const u8* master, const u8* slave);
+void m32xPower(bool reset);
+void m32xSync(void);  // the 68000 lets the 32X catch up
+void m32xVblank(bool line);
+void m32xHblank(bool line);
+void m32xScanline(u32* pixels, u32 y);
+u16 m32xCartRead(unsigned upper, unsigned lower, u32 address, u16 data);
+void m32xCartWrite(unsigned upper, unsigned lower, u32 address, u16 data);
+u16 m32xReadExternal(unsigned upper, unsigned lower, u32 address, u16 data);
+void m32xWriteExternal(unsigned upper, unsigned lower, u32 address, u16 data);
+u16 m32xReadExternalIO(unsigned upper, unsigned lower, u32 address, u16 data);
+void m32xWriteExternalIO(unsigned upper, unsigned lower, u32 address, u16 data);
+
+#endif

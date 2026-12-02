@@ -264,13 +264,14 @@ struct MdMegasd {
 struct Md {
 	u8 region;
 	bool megaCD;  // a Mega CD is attached (mcd.h), with or without a cartridge
+	bool mega32X;  // the game is a 32X one, and the 32X is on top (m32x.h)
 	double frequency;
 	struct Thread cpuThread, apuThread, opn2Thread, vdpThread, psgThread;
 	struct Thread padThread[2];  // a six-button pad keeps time
 	struct Thread cartThread;    // and so does an SVP cartridge
 	// Every part that keeps time, in the order ares's scheduler has them: its place there is where its
 	// clock starts. The first is the cartridge, which is left out (NULL) unless it does something.
-	struct Thread* threads[8];
+	struct Thread* threads[12];
 	u32 threadCount;
 	u8 active;
 	struct {
@@ -351,6 +352,8 @@ void mdSetPads(int first, int second);
 // A copy of the TMSS boot ROM (2 KiB) for games loaded from now on. NULL: none (it reads as all ones).
 void mdSetTmssRom(const u8* rom);
 // A Mega CD with its BIOS (128 KiB) and the disc in it, which is closed when another game is loaded.
+// A 32X game, with the 32X's three ROMs: the 68000's vectors (256 bytes) and the two SH-2s' (2048, 1024).
+bool mdLoad32x(const u8* rom, size_t size, const char* name, const u8* vectors, const u8* master, const u8* slave, int region);
 bool mdLoadCd(const u8* bios, size_t size, struct Disc* disc, int region);
 // A cartridge that starts, with a Mega CD attached as well ("mode 1": the cartridge uses the CD unit).
 bool mdLoadCartCd(const u8* rom, size_t size, const char* name, const u8* bios, size_t biosSize, struct Disc* disc, int region);
@@ -374,6 +377,8 @@ int mdBusRefreshBegin(u32 address);
 void mdBusRefreshEnd(u32 address);
 u16 mdBusAccessRead(unsigned upper, unsigned lower, u32 address, u16 data);
 void mdBusAccessWrite(unsigned upper, unsigned lower, u32 address, u16 data);
+u16 mdCartStandardRead(unsigned upper, unsigned lower, u32 address, u16 data);  // the cartridge under a 32X
+void mdCartStandardWrite(unsigned upper, unsigned lower, u32 address, u16 data);
 void mdCartHblank(bool line);
 void mdCartVblank(bool line);
 u32 mdColor(u32 index);  // a dot of the picture as 0x00rrggbb
@@ -428,6 +433,7 @@ void mdPsgRun(void);
 u16 mdVdpRead(unsigned upper, unsigned lower, u32 address, u16 data);
 void mdVdpWrite(unsigned upper, unsigned lower, u32 address, u16 data);
 void mdVdpIrqAcknowledge(unsigned level);
+bool mdVdpRefreshing(void);
 // The data port in the steps the Z80 takes them in (it can stop while it waits).
 void mdVdpReadDataBegin(void);
 bool mdVdpPrefetchFull(void);

@@ -64,6 +64,33 @@ extern "C" void aresrunSub(unsigned pc, unsigned extra) {
   if(subTrace && subFrame + 1 == pcTraceFrame) std::fprintf(subTrace, "%06x %08x\n", pc, extra);
 }
 
+//SHLOG and SHTRACE: the same for the 32X's two SH-2s together (build.sh puts the call in their main()).
+static FILE* shLog = nullptr;
+static FILE* shTrace = nullptr;
+static uint64_t shFrame = 0, shCount = 0, shHash = 14695981039346656037ull;
+extern "C" void aresrunSh2(unsigned slave, unsigned pc, unsigned extra) {
+  if(shFrame != aresrunInputFrame) {
+    if(shLog) std::fprintf(shLog, "%llu %llu %016llx\n", (unsigned long long)shFrame + 1, (unsigned long long)shCount, (unsigned long long)shHash);
+    shFrame = aresrunInputFrame, shCount = 0, shHash = 14695981039346656037ull;
+  }
+  shCount++;
+  shHash = (shHash ^ pc ^ slave << 31) * 1099511628211ull;
+  shHash = (shHash ^ extra) * 1099511628211ull;
+  if(shTrace && shFrame + 1 == pcTraceFrame) std::fprintf(shTrace, "%c %08x %08x\n", slave ? 's' : 'm', pc, extra);
+}
+
+//the 32X's sound as its chip makes it: ares's stream changes rate with the game, so it can't be read raw
+static FILE* pwmOut = nullptr;
+static uint64_t pwmSamples = 0;
+extern "C" void aresrunPwm(double left, double right) {
+  pwmSamples++;
+  if(!pwmOut) return;
+  for(double value : {left, right}) {
+    int16_t sample = (int16_t)std::lrint(std::fmax(-32768.0, std::fmin(32767.0, value * 32768.0)));
+    std::fwrite(&sample, sizeof(sample), 1, pwmOut);
+  }
+}
+
 static uint64_t fnv(uint64_t hash, const void* data, size_t size) {
   auto bytes = static_cast<const unsigned char*>(data);
   while(size--) { hash ^= *bytes++; hash *= 1099511628211ull; }
@@ -111,6 +138,7 @@ struct Runner : ares::Platform {
     std::string name = stream->name().data();
     while(stream->pending()) {
       u32 channels = stream->read(data);
+      if(name == "PWM") continue;
       for(u32 c = 0; c < channels; c++) {
         int16_t sample = (int16_t)std::lrint(std::fmax(-32768.0, std::fmin(32767.0, data[c] * 32768.0)));
         audioHash = fnv(audioHash, &sample, sizeof(sample));
@@ -150,12 +178,12 @@ struct Runner : ares::Platform {
 auto nall::main(Arguments arguments) -> void {
   std::vector<string> args;
   for(auto& argument : arguments) args.push_back(argument);
-  if(args.size() != 3) { std::fprintf(stderr, "usage: aresrun ms|gg|md|mcd|sg game frames\n"); std::exit(2); }
-  bool gg = args[0] == "gg", md = args[0] == "md" || args[0] == "mcd", sg = args[0] == "sg", cd = args[0] == "mcd";
+  if(args.size() != 3) { std::fprintf(stderr, "usage: aresrun ms|gg|md|mcd|32x|sg game frames\n"); std::exit(2); }
+  bool gg = args[0] == "gg", md = args[0] == "md" || args[0] == "mcd" || args[0] == "32x", sg = args[0] == "sg", cd = args[0] == "mcd", m32 = args[0] == "32x";
 
   Runner runner;
   ares::platform = &runner;
-  runner.game = mia::Medium::create(cd && !(std::getenv("DISC") && *std::getenv("DISC")) ? "Mega CD" : sg ? "SG-1000" : md ? "Mega Drive" : gg ? "Game Gear" : "Master System");
+  runner.game = mia::Medium::create(m32 ? "Mega 32X" : cd && !(std::getenv("DISC") && *std::getenv("DISC")) ? "Mega CD" : sg ? "SG-1000" : md ? "Mega Drive" : gg ? "Game Gear" : "Master System");
   if(!runner.game || runner.game->load(args[1]) != successful) { std::fprintf(stderr, "can't load the game\n"); std::exit(1); }
 
   //the first of NTSC-U, NTSC-J and PAL the game runs on, as ares's own frontend picks by default
@@ -186,6 +214,12 @@ auto nall::main(Arguments arguments) -> void {
     if(!runner.firmware || runner.firmware->load(bios) != successful) { std::fprintf(stderr, "can't load %s\n", bios.data()); std::exit(1); }
     runner.system = runner.firmware->pak;
     if(!ares::MegaDrive::load(root, {"[Sega] Mega CD (", region, ")"})) std::exit(1);
+  } else if(m32) {
+    //mia's own copies of the 32X's ROMs (the same as 32X_G_BIOS.BIN, 32X_M_BIOS.BIN and 32X_S_BIOS.BIN)
+    runner.firmware = mia::System::create("Mega 32X");
+    if(!runner.firmware || runner.firmware->load("") != successful) { std::fprintf(stderr, "can't load the 32X\n"); std::exit(1); }
+    runner.system = runner.firmware->pak;
+    if(!ares::MegaDrive::load(root, {"[Sega] Mega 32X (", region, ")"})) std::exit(1);
   } else if(sg) {
     if(!ares::SG1000::load(root, {"[Sega] SG-1000 (", region, ")"})) std::exit(1);
   } else if(md) {
@@ -219,6 +253,9 @@ auto nall::main(Arguments arguments) -> void {
   if(auto path = std::getenv("PCLOG")) pcLog = std::fopen(path, "w");
   if(auto path = std::getenv("SUBLOG")) subLog = std::fopen(path, "w");
   if(auto path = std::getenv("SUBTRACE")) subTrace = std::fopen(path, "w");
+  if(auto path = std::getenv("SHLOG")) shLog = std::fopen(path, "w");
+  if(auto path = std::getenv("SHTRACE")) shTrace = std::fopen(path, "w");
+  if(auto prefix = std::getenv("AUDIOOUT"); prefix && m32) pwmOut = std::fopen((std::string(prefix) + ".PWM").c_str(), "wb");
   if(auto frame = std::getenv("PCFRAME")) pcTraceFrame = std::strtoull(frame, nullptr, 10);
   if(auto path = std::getenv("PCTRACE")) pcTrace = std::fopen(path, "w"), pcTraceFrame = std::strtoull(std::getenv("PCFRAME"), nullptr, 10);
   runner.pressing = std::getenv("INPUT") != nullptr;
@@ -234,11 +271,15 @@ auto nall::main(Arguments arguments) -> void {
   std::printf("frames=%llu video=%016llx audio=%016llx", (unsigned long long)aresrunFrames, (unsigned long long)runner.lastHash,
     (unsigned long long)runner.audioHash);
   for(auto& [name, count] : runner.samples) std::printf(" %s=%llu", name.c_str(), (unsigned long long)count);
+  if(m32) std::printf(" PWM=%llu", (unsigned long long)pwmSamples);
   std::printf("\n");
   if(runner.frameLog) std::fclose(runner.frameLog);
   if(pcLog) std::fclose(pcLog);
   if(subLog) std::fclose(subLog);
   if(subTrace) std::fclose(subTrace);
+  if(shLog) std::fclose(shLog);
+  if(shTrace) std::fclose(shTrace);
+  if(pwmOut) std::fclose(pwmOut);
   if(pcTrace) std::fclose(pcTrace);
   for(auto& [name, file] : runner.audioOut) std::fclose(file);
   std::fflush(stdout);

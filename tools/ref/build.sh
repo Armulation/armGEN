@@ -20,6 +20,8 @@ sed -i 's|^auto CPU::main() -> void {$|extern "C" void aresrunInstruction();\nau
 sed -i 's|^auto CPU::main() -> void {$|extern "C" void aresrunInstruction();\nauto CPU::main() -> void {\n  aresrunInstruction();|' ares/sg/cpu/cpu.cpp
 sed -i 's|^auto CPU::main() -> void {$|extern "C" void aresrunInstruction();\nextern "C" void aresrunPC(unsigned, unsigned) __attribute__((weak));\nauto CPU::main() -> void {\n  aresrunInstruction();\n  if(aresrunPC) aresrunPC(r.pc, r.d[0] ^ r.a[7] ^ r.irc << 16 ^ state.interruptPending << 8);|' ares/md/cpu/cpu.cpp
 sed -i 's|^auto MCD::main() -> void {$|extern "C" void aresrunSub(unsigned, unsigned) __attribute__((weak));\nauto MCD::main() -> void {\n  if(aresrunSub) aresrunSub(r.pc, r.d[0] ^ r.a[7] ^ r.irc << 16 ^ io.halt << 8);|' ares/md/mcd/mcd.cpp
+sed -i 's|^auto M32X::SH7604::main() -> void {$|extern "C" void aresrunSh2(unsigned, unsigned, unsigned) __attribute__((weak));\nauto M32X::SH7604::main() -> void {\n  if(aresrunSh2) aresrunSh2(this == \&m32x.shs, regs.PC, regs.R[0] ^ regs.R[15] ^ regs.PR);|' ares/md/m32x/sh7604.cpp
+sed -i 's|^    stream->frame(left, right);$|    if(aresrunPwm) aresrunPwm(left, right);\n    stream->frame(left, right);|; s|^auto M32X::PWM::main() -> void {$|extern "C" void aresrunPwm(double, double) __attribute__((weak));\nauto M32X::PWM::main() -> void {|' ares/md/m32x/pwm.cpp
 grep -q aresrunInstruction ares/ms/cpu/cpu.cpp
 sed -i -e '/^add_subdirectory(ruby)$/d' -e '/^add_subdirectory(hiro)$/d' -e '/^add_subdirectory(desktop-ui)$/d' -e '/^return()$/d' CMakeLists.txt
 cat >> CMakeLists.txt <<'CMAKE'

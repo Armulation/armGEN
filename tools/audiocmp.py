@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-# audiocmp.py ares.pcm armgen.pcm channels: whether the two 16-bit streams are the same, ares's coming
-# two samples late (its resampler's delay). Prints "same" or where they first differ. One may run on
+# audiocmp.py ares.pcm armgen.pcm channels [late]: whether the two 16-bit streams are the same, ares's
+# coming two samples late (its resampler's delay) unless late says otherwise. Prints "same" or where they first differ. One may run on
 # past the other: ares stops in the middle of the last frame's last instruction and armGEN after it,
 # and on a Mega Drive a DMA can hold that instruction for a millisecond or more.
 import array, sys
 
 a = array.array('h', open(sys.argv[1], 'rb').read())
 m = array.array('h', open(sys.argv[2], 'rb').read())
-lead = 2 * int(sys.argv[3])
+lead = (int(sys.argv[4]) if len(sys.argv) > 4 else 2) * int(sys.argv[3])
 if any(a[:lead]):
 	print('ares does not start with %d samples of silence' % lead)
 	sys.exit(1)

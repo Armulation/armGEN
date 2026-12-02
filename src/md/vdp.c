@@ -5,6 +5,8 @@
  * Ported from ares (ISC); see LICENSES/ISC-ares.txt. */
 #include "md.h"
 
+#include "m32x.h"
+
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1271,6 +1273,10 @@ static bool line(void) {
 			}
 		}
 		fillBorder(14, 0x118, 0x15a);
+		if (md.mega32X && v.dac.pixels >= 0) {
+			// The 32X's picture goes over the line; on a 256-wide line it sits a little to the right.
+			m32xScanline(&md.canvas[v.dac.pixels + (wide ? 13 * 4 : 13 * 5 + 13)], vcounter());
+		}
 
 		TICK(false);
 		slot();
@@ -1711,4 +1717,8 @@ void mdVdpPower(bool reset) {
 	memset(&v.dac.test, 0, sizeof(v.dac.test));
 	v.dac.pixels = -1;
 	v.dac.active = -1;
+}
+
+bool mdVdpRefreshing(void) {
+	return v.vram.refreshing;
 }
