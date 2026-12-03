@@ -88,7 +88,9 @@ void mdCpuWait(u32 clocks) {
 	if (md.opn2Thread.clock < md.cpuThread.clock) {
 		opn2Run();
 	}
-	if (md.vdpThread.clock < md.cpuThread.clock) {
+	md.vdpDue = md.cpuThread.clock;
+	if (md.vdpThread.clock < md.cpuThread.clock && md.cpuThread.clock > md.vdpHorizon) {
+		md.vdpUntil = md.cpuThread.clock;
 		mdVdpRun();
 	}
 	if (md.cpu.cyclesUntilFullSync <= 0) {
@@ -674,6 +676,7 @@ static void cpuMain(void) {
 		md.trace(m68k.r.pc, m68k.r.d[0] ^ m68k.r.a[7] ^ (u32) m68k.r.irc << 16 ^ md.cpu.state.interruptPending << 8);
 	}
 	if (md.cpu.state.interruptPending) {
+		mdVdpSync();
 		if (mdCpuLower(MD_IRQ_RESET)) {
 			u32 high = cpuRead(1, 1, 0);
 			m68k.r.a[7] = high << 16 | cpuRead(1, 1, 2);
@@ -793,6 +796,8 @@ void mdPower(bool reset) {
 	if (md.cart.board == MD_BOARD_SVP) {
 		md.cartThread.clock += md.cartThread.scalar * mdSvpBootClocks();
 	}
+	md.vdpDue = md.vdpUntil = md.vdpHorizon = 0;
+	md.vdpLazy = !md.mega32X && !md.megaCD && md.cart.board != MD_BOARD_SVP;
 	md.active = MD_ACTIVE_CPU;
 }
 

@@ -188,6 +188,7 @@ static void irqPoll(void) {
 }
 
 void mdVdpIrqAcknowledge(unsigned level) {
+	mdVdpSync();
 	if (level == 2) {
 		v.irq.external.pending = 0;
 	}
@@ -611,6 +612,21 @@ static void layerPatternFetch(struct MdLayer* layer, u32 patternIndex) {
 	shiftIn(&layer->colors, data);
 	if (patternIndex & 1) {
 		u32 pixelCount = (patternIndex >> 1) << 4;
+		u32 fine = layer->attributes.hscroll & 15;
+		if (!(layer->windowed[0] && !layer->windowed[1] && (layer->hscroll & 15))) {
+			// The sixteen pixels are the 64 bits from the fine scroll up.
+			u64 colors = fine ? layer->colors.lo >> fine * 4 | layer->colors.hi << (64 - fine * 4) : layer->colors.lo;
+			u64 extras = fine ? layer->extras.lo >> fine * 4 | layer->extras.hi << (64 - fine * 4) : layer->extras.lo;
+			for (i32 index = 15; index >= 0; --index) {
+				u32 color = (u32) (colors >> index * 4) & 15;
+				u32 extra = (u32) (extras >> index * 4) & 15;
+				if (color) {
+					color |= (extra & 3) << 4;
+				}
+				layer->pixels[pixelCount++] = (struct MdPixel) {(u8) color, (u8) (extra >> 2 & 1), 0};
+			}
+			return;
+		}
 		for (i32 index = 15; index >= 0; --index) {
 			u32 shift = ((u32) index + (layer->attributes.hscroll & 15)) * 4;
 			if (layer->windowed[0] && !layer->windowed[1] && (layer->hscroll & 15)) {
@@ -825,6 +841,34 @@ static inline bool pixelSolid(const struct MdPixel* p) {
 
 static inline bool pixelAbove(const struct MdPixel* p) {
 	return p->priority == 1 && pixelSolid(p);
+}
+
+// A column's sixteen pixels as dacPixel draws them when neither shadow and highlight nor a test mode is on.
+static inline void dacColumn(bool wide, u32 x) {
+	const struct MdPixel* as = &v.layerA.pixels[16 + x];
+	const struct MdPixel* bs = &v.layerB.pixels[16 + x];
+	const struct MdPixel* ss = &v.sprite.pixels[x];
+	struct MdPixel g = {v.io.backgroundColor, 0, 1};
+	u32* out = &md.canvas[v.dac.active];
+	for (u32 n = 0; n < 16; ++n) {
+		const struct MdPixel* a = &as[n];
+		const struct MdPixel* b = &bs[n];
+		const struct MdPixel* s = &ss[n];
+		const struct MdPixel* bg = pixelAbove(a) || (pixelSolid(a) && !pixelAbove(b)) ? a : pixelSolid(b) ? b : &g;
+		const struct MdPixel* fg = pixelAbove(s) || (pixelSolid(s) && !pixelAbove(b) && !pixelAbove(a)) ? s : bg;
+		u32 color = (u32) fg->backdrop << 11 | 1 << 9 | cramColor(fg->color);
+		out[0] = color;
+		out[1] = color;
+		out[2] = color;
+		out[3] = color;
+		if (wide) {
+			out += 4;
+		} else {
+			out[4] = color;
+			out += 5;
+		}
+	}
+	v.dac.active += wide ? 64 : 80;
 }
 
 static inline void dacPixel(bool wide, bool draw, u32 x) {
@@ -1201,6 +1245,38 @@ static void frame(void) {
 			md.threads[n]->clock -= reduce;
 		}
 	}
+	md.vdpDue -= reduce;
+	md.vdpUntil -= reduce;
+}
+
+// The clock before which the VDP, left behind the 68000, does nothing that anything else could see, or 0
+// if it can't be left behind now. It mustn't be raising or lowering an interrupt, nor have anything under
+// way that the 68000 or the Z80 could be waiting on (a DMA, the FIFO, a read's prefetch, a hold of the
+// bus), nor be on the line that ends a frame. Then it is quiet until a slot that ticks a line event (the
+// Z80's interrupt at hcounter 0, the horizontal interrupt's count): each slot before that is 16 clocks
+// or more, the one under way included.
+static u64 quietUntil(void) {
+	if (!md.vdpLazy || v.command.pending || v.dma.active || !fifoEmpty() || !slotFull(&v.prefetch.slot) || md.bus.acquired
+	    || vcounter() == v.state.bottomline || v.irq.delay) {
+		return 0;
+	}
+	u32 raised = md.cpu.state.interruptPending;
+	if ((raised >> MD_IRQ_EXTERNAL & 1) != (v.irq.external.enable && v.irq.external.pending)
+	    || (raised >> MD_IRQ_HBLANK & 1) != (v.irq.hblank.enable && v.irq.hblank.pending)
+	    || (raised >> MD_IRQ_VBLANK & 1) != (v.irq.vblank.enable && v.irq.vblank.pending)) {
+		return 0;
+	}
+	// htick's count: up to the count (0xa5 or 0x85), on to the jump (0xb6 to 0xe4, or 0x94 to 0xe9), up to 0
+	u32 count = v.latch.displayWidth ? 0xa5 : 0x85, jump = v.latch.displayWidth ? 0xb6 : 0x94;
+	u32 resume = v.latch.displayWidth ? 0xe4 : 0xe9, h = hcounter(), slots = 0;
+	if (h < count) {
+		slots = count - 1 - h;
+	} else if (h < jump) {
+		slots = jump - h + 0xff - resume;
+	} else if (h >= resume) {
+		slots = 0xff - h;
+	}
+	return slots ? md.vdpThread.clock + md.vdpThread.scalar * 16 * slots : 0;
 }
 
 // One slot: this line is one per source line, since where it stops is named by the line number.
@@ -1208,7 +1284,8 @@ static void frame(void) {
 	do { \
 		tickBegin(wide); \
 		v.pc = __LINE__; \
-		if (md.cpuThread.clock < md.vdpThread.clock) { \
+		if (md.vdpUntil < md.vdpThread.clock) { \
+			md.vdpHorizon = quietUntil(); \
 			return true; \
 		} \
 		/* fall through */ \
@@ -1265,6 +1342,8 @@ static bool line(void) {
 					for (u32 pixel = 0; pixel < 16; ++pixel) {
 						dacPixel(wide, false, (u32) v.block * 16 + pixel);
 					}
+				} else if (!v.io.shadowHighlightEnable && !v.dac.test.disableLayers && !v.dac.test.forceLayer) {
+					dacColumn(wide, (u32) v.block * 16);
 				} else {
 					for (u32 pixel = 0; pixel < 16; ++pixel) {
 						dacPixel(wide, true, (u32) v.block * 16 + pixel);
@@ -1382,18 +1461,34 @@ void mdVdpRun(void) {
 	md.active = active;
 }
 
+// The VDP brought to where ares would have it, before anything else looks at it or changes it, and kept
+// in step until it is quiet again.
+void mdVdpSync(void) {
+	if (md.active == MD_ACTIVE_VDP) {
+		return;
+	}
+	if (md.vdpThread.clock < md.vdpDue) {
+		md.vdpUntil = md.vdpDue;
+		mdVdpRun();
+	}
+	md.vdpHorizon = 0;
+}
+
 // The ports.
 
 void mdVdpReadDataBegin(void) {
+	mdVdpSync();
 	v.command.latch = 0;
 	v.command.ready = 0;
 }
 
 bool mdVdpPrefetchFull(void) {
+	mdVdpSync();
 	return slotFull(&v.prefetch.slot);
 }
 
 u16 mdVdpReadDataEnd(void) {
+	mdVdpSync();
 	v.command.address = (v.command.address + v.command.increment) & 0x1ffff;
 	v.command.ready = 0;
 	prefetchRead(v.command.target);
@@ -1401,15 +1496,18 @@ u16 mdVdpReadDataEnd(void) {
 }
 
 void mdVdpWriteDataBegin(void) {
+	mdVdpSync();
 	v.command.latch = 0;
 	v.command.ready = 1;
 }
 
 bool mdVdpFifoFull(void) {
+	mdVdpSync();
 	return fifoFull();
 }
 
 void mdVdpWriteDataEnd(u16 data) {
+	mdVdpSync();
 	fifoWrite(v.command.target, v.command.address, data);
 	v.command.address = (v.command.address + v.command.increment) & 0x1ffff;
 }
@@ -1586,6 +1684,7 @@ static void writeControlPort(u16 data) {
 
 // The address is already down to $c00000-c0001f.
 u16 mdVdpRead(unsigned upper, unsigned lower, u32 address, u16 data) {
+	mdVdpSync();
 	(void) upper, (void) lower;
 	switch (address & 0x1c) {
 	case 0x00:
@@ -1605,6 +1704,7 @@ u16 mdVdpRead(unsigned upper, unsigned lower, u32 address, u16 data) {
 }
 
 void mdVdpWrite(unsigned upper, unsigned lower, u32 address, u16 data) {
+	mdVdpSync();
 	(void) upper;
 	switch (address & 0x1c) {
 	case 0x00:
@@ -1720,5 +1820,6 @@ void mdVdpPower(bool reset) {
 }
 
 bool mdVdpRefreshing(void) {
+	mdVdpSync();
 	return v.vram.refreshing;
 }

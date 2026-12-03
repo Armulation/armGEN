@@ -273,6 +273,11 @@ struct Md {
 	// clock starts. The first is the cartridge, which is left out (NULL) unless it does something.
 	struct Thread* threads[12];
 	u32 threadCount;
+	// The VDP may be left behind the 68000 while it does nothing anything else sees (vdp.c, quietUntil):
+	// vdpDue is where ares would have it by now, vdpUntil where a run of it stops, and vdpHorizon the
+	// clock past which it has to be run again (0: it keeps step).
+	u64 vdpDue, vdpUntil, vdpHorizon;
+	bool vdpLazy;
 	u8 active;
 	struct {
 		u32 acquired;
@@ -428,6 +433,7 @@ static inline bool mdApuBusOwnerCPU(void) {
 
 // vdp.c
 void mdVdpRun(void);
+void mdVdpSync(void);
 void mdVdpPower(bool reset);
 void mdPsgRun(void);
 u16 mdVdpRead(unsigned upper, unsigned lower, u32 address, u16 data);
