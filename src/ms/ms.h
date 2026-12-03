@@ -115,6 +115,10 @@ struct Ms {
 	bool gameGearMs;  // a Master System game on a Game Gear
 	bool hasOpll;     // the FM unit, in Japanese consoles
 	double colorburst;
+	// The Z80's clock in quarters of the console's (4, or 0 before it is set: as the console has it; 1 to
+	// 16 for 25% to 400%), a speed-up or slow-down that isn't in ares.
+	u8 cpuClock;
+
 	struct Thread cpuThread, vdpThread, psgThread, opllThread;
 	struct Thread deviceThread[2];  // a paddle's, Sports Pad's, six-button pad's or mouse's own clock
 	// Every part that keeps time, at its place in ares's scheduler (NULL where there is none).
@@ -218,6 +222,8 @@ void msPower(void);
 void msSetDevices(int first, int second);
 // A different device (MS_DEVICE_*) plugged into a port of the game running now.
 void msPlug(int port, int device);
+// The Z80 at quarters (1 to 16) of its clock from now on, for the game running (see cpuClock).
+void msSetCpuClock(int quarters);
 // A save state of the game running now, taken between frames, and loaded into the same game with the same
 // devices in this build (false if it isn't one).
 size_t msStateSize(void);

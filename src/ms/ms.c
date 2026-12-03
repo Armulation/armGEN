@@ -602,7 +602,7 @@ void msPower(void) {
 	msCartPower();
 	// cpu
 	z80Power(MOSFET_NMOS);
-	threadFrequency(&ms.cpuThread, ms.colorburst);
+	threadCpuClock(&ms.cpuThread, ms.colorburst, ms.cpuClock);
 	ms.z80.pc = 0x0000;  // the reset vector
 	ms.z80.sp = 0xfffd;  // the initial stack pointer
 	memset(ms.ram, 0, sizeof(ms.ram));  // fixes a hang in one Game Gear game (ares); the BIOS usually clears RAM
@@ -846,6 +846,11 @@ static void deviceThreads(void) {
 			ms.threads[free] = t;
 		}
 	}
+}
+
+void msSetCpuClock(int quarters) {
+	ms.cpuClock = (u8) (quarters < 1 ? 1 : quarters > 16 ? 16 : quarters);
+	threadCpuClock(&ms.cpuThread, ms.colorburst, ms.cpuClock);
 }
 
 void msPlug(int port, int device) {

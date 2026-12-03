@@ -289,6 +289,10 @@ struct Md {
 	bool megaCD;  // a Mega CD is attached (mcd.h), with or without a cartridge
 	bool mega32X;  // the game is a 32X one, and the 32X is on top (m32x.h)
 	double frequency;
+	// The 68000's clock in quarters of the console's (4, or 0 before it is set: as the console has it; 1 to
+	// 16 for 25% to 400%), a speed-up or slow-down that isn't in ares.
+	u8 cpuClock;
+
 	struct Thread cpuThread, apuThread, opn2Thread, vdpThread, psgThread;
 	struct Thread padThread[2];  // a six-button pad keeps time
 	struct Thread cartThread;    // and so does an SVP cartridge
@@ -401,6 +405,8 @@ void mdSetPads(int first, int second);
 // A Mega CD backup RAM cartridge (512 KiB) in the slot of discs loaded from now on, and its memory (NULL
 // if there is none) for a frontend to keep in a file. Not in ares.
 void mdSetRamCart(bool on);
+// The 68000 at quarters (1 to 16) of its clock from now on, for the game running (see cpuClock).
+void mdSetCpuClock(int quarters);
 u8* mdRamCart(size_t* size);
 // The game loaded, under a lock-on cartridge: its 2 MiB at $000000, the game's ROM (2 MiB or less,
 // repeated) at $200000, and its second ROM (256 KiB, optional) at $300000 while $a130f1 bit 0 is set.

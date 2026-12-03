@@ -130,6 +130,11 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"A later Mega Drive's startup screen (bios_MD.bin from the system folder) before the game, as the "
 		"consoles that check for the licence show it. Changing it restarts the game.",
 		NULL, "system", { { "Off", NULL }, { "On", NULL }, { NULL, NULL } }, "Off" },
+	{ "armgen_cpu_clock", "CPU Clock", NULL,
+		"The main CPU's speed (the 68000, or the Z80 of the 8-bit systems) against the console's: faster "
+		"for games that slow down, slower for those that run too fast. Everything else keeps the console's "
+		"time. Not as the console is: a few games depend on the CPU's speed, so set it to 100% for them.",
+		NULL, "system", { { "100%", NULL }, { "25%", NULL }, { "50%", NULL }, { "75%", NULL }, { "125%", NULL }, { "150%", NULL }, { "175%", NULL }, { "200%", NULL }, { "225%", NULL }, { "250%", NULL }, { "275%", NULL }, { "300%", NULL }, { "325%", NULL }, { "350%", NULL }, { "375%", NULL }, { "400%", NULL }, { NULL, NULL } }, "100%" },
 	{ "armgen_lock_on", "Lock-On Cartridge", NULL,
 		"A Mega Drive game played under a cartridge plugged in on top: a lock-on cartridge (its ROM as "
 		"sk.bin in the system folder, and its second chip as sk2chip.bin for the game that uses it), or an "
@@ -235,7 +240,8 @@ static struct retro_core_options_v2 options = {categories, optionDefinitions};
 static const struct OptionChoice percents[] = {
 	{"0%", 0}, {"5%", 5}, {"10%", 10}, {"15%", 15}, {"20%", 20}, {"25%", 25}, {"30%", 30}, {"35%", 35}, {"40%", 40}, {"45%", 45},
 	{"50%", 50}, {"55%", 55}, {"60%", 60}, {"65%", 65}, {"70%", 70}, {"75%", 75}, {"80%", 80}, {"85%", 85}, {"90%", 90}, {"95%", 95},
-	{"100%", 100}, {"125%", 125}, {"150%", 150}, {"200%", 200}, {"300%", 300},
+	{"100%", 100}, {"125%", 125}, {"150%", 150}, {"175%", 175}, {"200%", 200}, {"225%", 225}, {"250%", 250}, {"275%", 275},
+	{"300%", 300}, {"325%", 325}, {"350%", 350}, {"375%", 375}, {"400%", 400},
 };
 
 static double psgVolume = 1, fmVolume = 1, cdVolume = 1, pwmVolume = 1;
@@ -249,6 +255,7 @@ static double lowpass, eqLow = 1, eqMid = 1, eqHigh = 1, paddleSpeed = 1;
 static u8 psgGains[4], fmGains[6], opllGains[9];
 static bool sixButtons = true;
 static bool vgmWanted, replaySwitch = true;
+static int cpuQuarters = 4;  // the CPU Clock option, in quarters of the console's
 static int gunOffsetX, gunOffsetY;
 static int eyeShown;  // the 3-D glasses' eye whose frames are shown (bit 0 of the shutters), or -1: both
 
@@ -281,6 +288,7 @@ static void readOptions(void) {
 	paddleSpeed = percent("armgen_paddle_speed") / 100.0;
 	sixButtons = !optionIs(environment, "armgen_pad", "3-Button");
 	vgmWanted = optionIs(environment, "armgen_vgm", "On");
+	cpuQuarters = percent("armgen_cpu_clock") / 25;
 	replaySwitch = !optionIs(environment, "armgen_replay_switch", "Off");
 	eyeShown = optionIs(environment, "armgen_3d", "Both eyes") ? -1 : optionIs(environment, "armgen_3d", "Other eye") ? 1 : 0;
 	const char* offset = optionValue(environment, "armgen_gun_offset_x");
@@ -299,6 +307,17 @@ static void readOptions(void) {
 	}
 	for (int n = 0; n < 9; ++n) {
 		opllGains[n] = (u8) percent(opllKeys[n]);
+	}
+}
+
+// The CPU Clock chosen, into the game running (or a state just loaded).
+static void applyCpuClock(void) {
+	if (systemKind == SYSTEM_MS || systemKind == SYSTEM_GG) {
+		msSetCpuClock(cpuQuarters);
+	} else if (systemKind == SYSTEM_SG || systemKind == SYSTEM_SC) {
+		sgSetCpuClock(cpuQuarters);
+	} else if (systemKind) {
+		mdSetCpuClock(cpuQuarters);
 	}
 }
 
@@ -1978,6 +1997,7 @@ bool retro_load_game(const struct retro_game_info* info) {
 	}
 	ramCartFile(true);
 	applyGains();
+	applyCpuClock();
 	giveMemoryMaps();
 	loaded = true;
 	return true;
@@ -2026,6 +2046,7 @@ void retro_run(void) {
 		optionsForget();
 		readOptions();
 		applyGains();
+		applyCpuClock();
 		if (loaded) {
 			plugDevices();
 		}
@@ -2153,7 +2174,9 @@ bool retro_unserialize(const void* data, size_t size) {
 	mixerLoad(state + length);
 	previousWidth = previousHeight = 0;  // no ghost of a frame from before
 	if (systemKind == SYSTEM_SG || systemKind == SYSTEM_SC) {
-		return sgStateLoad(state, (size_t) length);
+		bool loadedState = sgStateLoad(state, (size_t) length);
+		applyCpuClock();
+		return loadedState;
 	}
 	bool ok = systemKind == SYSTEM_MS || systemKind == SYSTEM_GG ? msStateLoad(state, (size_t) length) : mdStateLoad(state, (size_t) length);
 	for (int n = 0; n < 2; ++n) {
@@ -2162,6 +2185,7 @@ bool retro_unserialize(const void* data, size_t size) {
 	if (megaDrive() && md.cart.replayRom) {
 		mdActionReplaySwitch(replaySwitch);
 	}
+	applyCpuClock();
 	return ok;
 }
 

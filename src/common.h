@@ -56,4 +56,9 @@ static inline void threadFrequency(struct Thread* t, double frequency) {
 	t->scalar = THREAD_SECOND / (u64) (frequency + 0.5);
 }
 
+// A CPU's thread at a clock of quarters of its own (4 or 0: its own).
+static inline void threadCpuClock(struct Thread* t, double frequency, u8 quarters) {
+	threadFrequency(t, quarters == 0 || quarters == 4 ? frequency : frequency * quarters / 4.0);
+}
+
 #endif

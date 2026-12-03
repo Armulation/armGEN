@@ -954,7 +954,7 @@ void mdPower(bool reset) {
 	md.bus.acquired = 0;
 
 	m68kPower();
-	threadFrequency(&md.cpuThread, md.frequency / 7.0);
+	threadCpuClock(&md.cpuThread, md.frequency / 7.0, md.cpuClock);
 	for (int n = 0; n < 1024; ++n) {
 		md.cpu.tmss[n] = tmssRom ? (u16) (tmssRomBytes[n * 2] << 8 | tmssRomBytes[n * 2 + 1]) : 0xffff;
 	}
@@ -1437,6 +1437,11 @@ u8* mdSaveMemory(size_t* size) {
 	}
 	*size = 0;
 	return NULL;
+}
+
+void mdSetCpuClock(int quarters) {
+	md.cpuClock = (u8) (quarters < 1 ? 1 : quarters > 16 ? 16 : quarters);
+	threadCpuClock(&md.cpuThread, md.frequency / 7.0, md.cpuClock);
 }
 
 void mdSetRamCart(bool on) {

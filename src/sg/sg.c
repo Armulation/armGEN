@@ -323,9 +323,14 @@ void sgRunFrame(void) {
 	}
 }
 
+void sgSetCpuClock(int quarters) {
+	sg.cpuClock = (u8) (quarters < 1 ? 1 : quarters > 16 ? 16 : quarters);
+	threadCpuClock(&sg.cpuThread, sg.colorburst, sg.cpuClock);
+}
+
 void sgPower(void) {
 	z80Power(MOSFET_NMOS);
-	threadFrequency(&sg.cpuThread, sg.colorburst);
+	threadCpuClock(&sg.cpuThread, sg.colorburst, sg.cpuClock);
 	sg.z80.pc = 0x0000;
 	sg.nmiLine = sg.irqLine = false;
 

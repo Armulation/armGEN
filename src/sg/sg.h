@@ -61,6 +61,10 @@ struct SgVdp {
 struct Sg {
 	u8 region, model;
 	double colorburst;
+	// The Z80's clock in quarters of the console's (4, or 0 before it is set: as the console has it; 1 to
+	// 16 for 25% to 400%), a speed-up or slow-down that isn't in ares.
+	u8 cpuClock;
+
 	struct Thread cpuThread, vdpThread, psgThread;
 	struct Thread tapeThread;  // the SC-3000's tape, at its own rate
 	// Every part that keeps time, at its place in ares's scheduler (NULL where there is none).
@@ -134,6 +138,8 @@ bool sgSetTape(const u8* data, size_t size, bool wav);
 void sgTapePlay(bool playing);
 void sgTapeRewind(void);
 // The SC-3000 key at a row and column of its keyboard, by ares's names for them ("" where there is none).
+// The Z80 at quarters (1 to 16) of its clock from now on, for the game running (see cpuClock).
+void sgSetCpuClock(int quarters);
 const char* sgKeyName(unsigned row, unsigned column);
 void sgUnload(void);
 void sgPower(void);
