@@ -2,9 +2,9 @@
 # gate.sh list [frames]: each game of the list in ares (aresrun) and here (genrun), buttons pressed on
 # a schedule: every frame's picture and every sound chip's samples compared. A line of the list is
 # "ms|gg|md|mcd|32x|sg <path to a game, or a .zip of one>". ARESRUN and GENRUN name the two programs,
-# OUT where the work goes (default /tmp/maggen-gate), JOBS how many games run at once (default 4).
+# OUT where the work goes (default /tmp/armgen-gate), JOBS how many games run at once (default 4).
 # TIMEOUT how many seconds a run may take (default 900). Zips are unpacked into OUT, never beside the game.
-here=$(cd "$(dirname "$0")" && pwd); frames=${2:-1800}; out=${OUT:-/tmp/maggen-gate}; mkdir -p "$out"
+here=$(cd "$(dirname "$0")" && pwd); frames=${2:-1800}; out=${OUT:-/tmp/armgen-gate}; mkdir -p "$out"
 aresrun=${ARESRUN:-$here/../build-ref/b/aresrun}; genrun=${GENRUN:-$here/../build/genrun}
 one() {
 	local system=${1%% *} path=${1#* } n w game r a

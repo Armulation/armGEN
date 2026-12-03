@@ -3,8 +3,8 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  * Ported from ares (ISC); see LICENSES/ISC-ares.txt. */
-#ifndef MAGGEN_Z80_H
-#define MAGGEN_Z80_H
+#ifndef ARMGEN_Z80_H
+#define ARMGEN_Z80_H
 
 #include "common.h"
 

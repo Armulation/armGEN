@@ -2,12 +2,12 @@
 # build.sh [ares checkout] [build folder]: builds the references this core is compared with, from
 # ares at the commit the port was made from: aresrun (whole games) and z80ref (the Z80 alone). ares's
 # top-level build file is changed to leave out its desktop frontend and add them, and its Master
-# System CPU says when an instruction starts, so aresrun changes the controls there, where magGEN's
+# System CPU says when an instruction starts, so aresrun changes the controls there, where armGEN's
 # frames end (ares's own end in the middle of one).
 set -e
 commit=dd737665221a6f58c6c4d2547d2f38b0abe3aef0
 here=$(cd "$(dirname "$0")" && pwd)
-ares=${1:-$HOME/magsnes-ares-reference}
+ares=${1:-$HOME/armsnes-ares-reference}
 out=${2:-$here/../../build-ref}
 if [ ! -d "$ares/.git" ]; then
 	git clone https://github.com/ares-emulator/ares "$ares"

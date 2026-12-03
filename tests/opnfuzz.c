@@ -2,7 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-// opnfuzz seed samples: magGEN's YM2612 given random register writes between samples, printing a hash
+// opnfuzz seed samples: armGEN's YM2612 given random register writes between samples, printing a hash
 // of what it played, to compare with ares's (tools/ref/opnref.cpp).
 #include "../src/ym2612.h"
 
