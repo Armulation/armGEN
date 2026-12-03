@@ -396,6 +396,29 @@ static void sgPsgSample(double value) {
 	++psgSamples;
 }
 
+// The keys the SC-3000's schedule types: each held for four frames from its start (Shift for six).
+static bool keyHeld(const char* name, unsigned phase) {
+	static const struct {
+		unsigned start;
+		const char* name;
+	} typed[] = {
+		{30, "P"}, {40, "R"}, {50, "I"}, {60, "N"}, {70, "T"}, {80, "SPC"}, {90, "1"}, {100, "CR"},
+		{130, "UA"}, {140, "DA"}, {160, "LA"}, {170, "RA"}, {192, "2"}, {210, "ED"}, {220, "FNC"}, {230, "CR"},
+	};
+	if (!*name) {
+		return false;
+	}
+	if (!strcmp(name, "SHF")) {
+		return phase >= 190 && phase < 196;
+	}
+	for (size_t n = 0; n < sizeof(typed) / sizeof(typed[0]); ++n) {
+		if (!strcmp(typed[n].name, name) && phase >= typed[n].start && phase < typed[n].start + 4) {
+			return true;
+		}
+	}
+	return false;
+}
+
 static int sg1000(const char* path, uint64_t count) {
 	FILE* file = fopen(path, "rb");
 	if (!file) {
@@ -429,6 +452,15 @@ static int sg1000(const char* path, uint64_t count) {
 			sg.pads[0] = (u8) ((phase >= 120 && phase < 126 ? SG_1 : 0) | (phase >= 150 && phase < 170 ? SG_RIGHT : 0) |
 			                   (phase >= 180 && phase < 186 ? SG_2 : 0) | (phase >= 200 && phase < 220 ? SG_DOWN : 0));
 		}
+		// The SC-3000's keyboard: a few keys typed in turn, and one with Shift.
+		memset(sg.keys, 0, sizeof(sg.keys));
+		for (unsigned row = 0; pressing && row < 7; ++row) {
+			for (unsigned column = 0; column < 12; ++column) {
+				if (keyHeld(sgKeyName(row, column), phase)) {
+					sg.keys[row] |= (u16) (1u << column);
+				}
+			}
+		}
 		sgRunFrame();
 		videoHash = fnv(14695981039346656037ull, sg.picture, pixels * sizeof(u32));
 		if (frameLog) {
@@ -461,11 +493,12 @@ static int sg1000(const char* path, uint64_t count) {
 
 int main(int argc, char** argv) {
 	if (argc != 4) {
-		fprintf(stderr, "usage: genrun ms|gg|md|mcd|32x|sg game frames\n");
+		fprintf(stderr, "usage: genrun ms|gg|md|mcd|32x|sg|sc game frames\n");
 		return 2;
 	}
 	noHash = getenv("NOHASH");
-	if (!strcmp(argv[1], "sg")) {
+	if (!strcmp(argv[1], "sg") || !strcmp(argv[1], "sc")) {
+		sgSetModel(!strcmp(argv[1], "sc") ? SG_SC3000 : SG_SG1000);
 		return sg1000(argv[2], strtoull(argv[3], NULL, 10));
 	}
 	if (!strcmp(argv[1], "md") || !strcmp(argv[1], "mcd") || !strcmp(argv[1], "32x")) {

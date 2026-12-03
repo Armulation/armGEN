@@ -201,8 +201,25 @@ struct Runner : ares::Platform {
     axis->setValue(value);
   }
 
+  //the SC-3000's keyboard: a few keys typed in turn, each held four frames from its start, and one with Shift
+  auto key(const string& name) -> bool {
+    if(!pressing) return false;
+    unsigned phase = aresrunInputFrame % 240;
+    if(name == "SHF") return phase >= 190 && phase < 196;
+    static const std::pair<unsigned, const char*> typed[] = {
+      {30, "P"}, {40, "R"}, {50, "I"}, {60, "N"}, {70, "T"}, {80, "SPC"}, {90, "1"}, {100, "CR"},
+      {130, "UA"}, {140, "DA"}, {160, "LA"}, {170, "RA"}, {192, "2"}, {210, "ED"}, {220, "FNC"}, {230, "CR"},
+    };
+    for(auto& [start, label] : typed) if(name == label && phase >= start && phase < start + 4) return true;
+    return false;
+  }
+
   auto input(ares::Node::Input::Input node) -> void override {
     auto peripheral = node->parent().lock();
+    if(peripheral && peripheral->name() == "Keyboard") {
+      if(auto button = node->cast<ares::Node::Input::Button>()) button->setValue(key(node->name()));
+      return;
+    }
     if(peripheral && peripheral->name() == "Mega Mouse") return mouse(node);
     if(auto axis = node->cast<ares::Node::Input::Axis>()) return axes(axis, peripheral ? peripheral->name() : string{});
     auto button = node->cast<ares::Node::Input::Button>();
@@ -221,11 +238,11 @@ auto nall::main(Arguments arguments) -> void {
   std::vector<string> args;
   for(auto& argument : arguments) args.push_back(argument);
   if(args.size() != 3) { std::fprintf(stderr, "usage: aresrun ms|gg|md|mcd|32x|sg game frames\n"); std::exit(2); }
-  bool gg = args[0] == "gg", md = args[0] == "md" || args[0] == "mcd" || args[0] == "32x", sg = args[0] == "sg", cd = args[0] == "mcd", m32 = args[0] == "32x";
+  bool gg = args[0] == "gg", md = args[0] == "md" || args[0] == "mcd" || args[0] == "32x", sc = args[0] == "sc", sg = args[0] == "sg" || sc, cd = args[0] == "mcd", m32 = args[0] == "32x";
 
   Runner runner;
   ares::platform = &runner;
-  runner.game = mia::Medium::create(m32 ? "Mega 32X" : cd && !(std::getenv("DISC") && *std::getenv("DISC")) ? "Mega CD" : sg ? "SG-1000" : md ? "Mega Drive" : gg ? "Game Gear" : "Master System");
+  runner.game = mia::Medium::create(m32 ? "Mega 32X" : cd && !(std::getenv("DISC") && *std::getenv("DISC")) ? "Mega CD" : sc ? "SC-3000" : sg ? "SG-1000" : md ? "Mega Drive" : gg ? "Game Gear" : "Master System");
   if(!runner.game || runner.game->load(args[1]) != successful) { std::fprintf(stderr, "can't load the game\n"); std::exit(1); }
 
   //the first of NTSC-U, NTSC-J and PAL the game runs on, as ares's own frontend picks by default
@@ -263,7 +280,7 @@ auto nall::main(Arguments arguments) -> void {
     runner.system = runner.firmware->pak;
     if(!ares::MegaDrive::load(root, {"[Sega] Mega 32X (", region, ")"})) std::exit(1);
   } else if(sg) {
-    if(!ares::SG1000::load(root, {"[Sega] SG-1000 (", region, ")"})) std::exit(1);
+    if(!ares::SG1000::load(root, {sc ? "[Sega] SC-3000 (" : "[Sega] SG-1000 (", region, ")"})) std::exit(1);
   } else if(md) {
     if(!ares::MegaDrive::load(root, {"[Sega] Mega Drive (", region, ")"})) std::exit(1);
   } else {

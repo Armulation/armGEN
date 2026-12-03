@@ -14,6 +14,7 @@
 // clock and are run when the Z80's passes theirs.
 
 enum { SG_NTSC, SG_PAL };
+enum { SG_SG1000, SG_SC3000 };  // the console, or the computer with its keyboard
 enum { SG_UP = 1 << 0, SG_DOWN = 1 << 1, SG_LEFT = 1 << 2, SG_RIGHT = 1 << 3, SG_1 = 1 << 4, SG_2 = 1 << 5 };
 enum { SG_SCREEN_WIDTH = 284, SG_SCREEN_HEIGHT = 243 };
 enum { SG_BOARD_LINEAR, SG_BOARD_TAIWAN_A, SG_BOARD_TAIWAN_B };
@@ -58,14 +59,14 @@ struct SgVdp {
 };
 
 struct Sg {
-	u8 region;
+	u8 region, model;
 	double colorburst;
 	struct Thread cpuThread, vdpThread, psgThread;
 	// The clock past which the VDP, left behind the Z80 while nothing could see it, has to be run (vdp.c).
 	u64 vdpHorizon;
 
 	struct Z80 z80;
-	u8 ram[1024];
+	u8 ram[2048];  // 1 KiB on the SG-1000, 2 on the SC-3000
 	bool nmiLine, irqLine;
 
 	struct SgVdp vdp;
@@ -87,6 +88,15 @@ struct Sg {
 	} pad[2];
 	// What each pad holds down (SG_* bits), set by the frontend.
 	u8 pads[2];
+	// The SC-3000's keyboard: the keys held in each of its seven rows, a bit for each of twelve columns
+	// (see sgKeyName), set by the frontend.
+	u16 keys[7];
+	// The SC-3000's 8255: how its ports are set, what was written to them, and the keyboard row picked.
+	struct {
+		u8 portCLowerInput, portBInput, groupBMode, portCHigherInput, portAInput, groupAMode;
+		u8 portA, portB, portC;
+		u8 inputSelect;
+	} ppi;
 
 	// The picture, 284 by 243, each dot one of the TMS9918's sixteen colours (see sgColor).
 	u32* canvas;
@@ -99,6 +109,10 @@ struct Sg {
 extern struct Sg sg;
 
 bool sgLoad(const u8* rom, size_t size, int region);
+// The machine games loaded from now on run on (SG_SG1000 or SG_SC3000).
+void sgSetModel(int model);
+// The SC-3000 key at a row and column of its keyboard, by ares's names for them ("" where there is none).
+const char* sgKeyName(unsigned row, unsigned column);
 void sgUnload(void);
 void sgPower(void);
 // Runs to the end of the instruction the frame ended in: sg.picture is it.

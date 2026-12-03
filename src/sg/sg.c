@@ -133,6 +133,105 @@ static u8 padRead(unsigned n) {
 	return data;
 }
 
+// The SC-3000's keyboard (ares/sg/keyboard): a row read gives a bit for each column, low when held.
+static const char* const keyNames[7][12] = {
+	{"1", "Q", "A", "Z", "ED", ",", "K", "I", "8", "", "", ""},
+	{"2", "W", "S", "X", "SPC", ".", "L", "O", "9", "", "", ""},
+	{"3", "E", "D", "C", "HC", "/", ";", "P", "0", "", "", ""},
+	{"4", "R", "F", "V", "ID", "PI", ":", "@", "-", "", "", ""},
+	{"5", "T", "G", "B", "", "DA", "]", "[", "^", "", "", ""},
+	{"6", "Y", "H", "N", "", "LA", "CR", "", "YEN", "", "", "FNC"},
+	{"7", "U", "J", "M", "", "RA", "UA", "", "BRK", "GRP", "CTL", "SHF"},
+};
+
+const char* sgKeyName(unsigned row, unsigned column) {
+	return row < 7 && column < 12 ? keyNames[row][column] : "";
+}
+
+static u16 keyboardRead(unsigned row) {
+	u16 output = 0xff;  // the columns with no key: 1 up to 7, 0 after
+	for (unsigned column = 0; column < 12; ++column) {
+		if (*keyNames[row][column]) {
+			output = (u16) ((output & ~(1u << column)) | (u32) !(sg.keys[row] >> column & 1) << column);
+		}
+	}
+	return output;
+}
+
+// The SC-3000's 8255 (ares/component/io/i8255, ares/sg/ppi): port A is a keyboard row or the pads, B the
+// rest of the row or of the second pad with the cartridge's, printer's and tape's lines, C picks the row.
+static u8 ppiPortA(void) {
+	if (sg.ppi.inputSelect == 7) {
+		return (u8) ((padRead(0) & 0x3f) | (padRead(1) & 3) << 6);
+	}
+	return (u8) keyboardRead(sg.ppi.inputSelect);
+}
+
+static u8 ppiPortB(void) {
+	u8 output = 0xff;
+	if (sg.ppi.inputSelect == 7) {
+		output = (u8) ((output & 0xf0) | (padRead(1) >> 2 & 15));
+	} else {
+		output = (u8) (keyboardRead(sg.ppi.inputSelect) >> 8);
+	}
+	output |= 1 << 4;   // the cartridge's B11 isn't grounded
+	output |= 3 << 5;   // the printer: no fault, not busy
+	output &= 0x7f;     // the tape: no signal
+	return output;
+}
+
+static u8 ppiRead(unsigned port) {
+	switch (port) {
+	case 0:
+		return sg.ppi.portAInput ? ppiPortA() : sg.ppi.portA;
+	case 1:
+		return sg.ppi.portBInput ? ppiPortB() : sg.ppi.portB;
+	case 2: {
+		u8 result = 0xff;
+		if (!sg.ppi.portCLowerInput) {
+			result = (u8) ((result & 0xf0) | (sg.ppi.portC & 0x0f));
+		}
+		if (!sg.ppi.portCHigherInput) {
+			result = (u8) ((result & 0x0f) | (sg.ppi.portC & 0xf0));
+		}
+		return result;
+	}
+	}
+	return 0xff;
+}
+
+static void ppiPortC(u8 data) {
+	sg.ppi.inputSelect = data & 7;
+}
+
+static void ppiWrite(unsigned port, u8 data) {
+	switch (port) {
+	case 0:
+		sg.ppi.portA = data;
+		return;
+	case 1:
+		sg.ppi.portB = data;
+		return;
+	case 2:
+		sg.ppi.portC = data;
+		ppiPortC(data);
+		return;
+	}
+	if (!BIT(data, 7)) {
+		// one bit of port C set or cleared
+		unsigned bit = BITS(data, 1, 3);
+		sg.ppi.portC = (u8) ((sg.ppi.portC & ~(1u << bit)) | (u32) BIT(data, 0) << bit);
+		ppiPortC(sg.ppi.portC);
+		return;
+	}
+	sg.ppi.portCLowerInput = (u8) BIT(data, 0);
+	sg.ppi.portBInput = (u8) BIT(data, 1);
+	sg.ppi.groupBMode = (u8) BIT(data, 2);
+	sg.ppi.portCHigherInput = (u8) BIT(data, 3);
+	sg.ppi.portAInput = (u8) BIT(data, 4);
+	sg.ppi.groupAMode = (u8) BITS(data, 5, 6);
+}
+
 // The Z80's bus.
 
 static u8 cpuRead(u16 address) {
@@ -141,7 +240,7 @@ static u8 cpuRead(u16 address) {
 		return data;
 	}
 	if (address >= 0xc000) {
-		data = sg.ram[address & 0x3ff];
+		data = sg.ram[address & (sg.model == SG_SC3000 ? 0x7ff : 0x3ff)];
 	}
 	return data;
 }
@@ -151,7 +250,7 @@ static void cpuWrite(u16 address, u8 data) {
 		return;
 	}
 	if (address >= 0xc000) {
-		sg.ram[address & 0x3ff] = data;
+		sg.ram[address & (sg.model == SG_SC3000 ? 0x7ff : 0x3ff)] = data;
 	}
 }
 
@@ -160,6 +259,9 @@ static u8 cpuIn(u16 address) {
 	case 2:
 		return !(address & 1) ? sgVdpDataRead() : sgVdpStatus();
 	case 3: {
+		if (sg.model == SG_SC3000) {
+			return ppiRead(address & 3);
+		}
 		u8 output = 0xff;
 		if (!(address & 1)) {
 			output = (u8) ((padRead(0) & 0x3f) | (padRead(1) & 3) << 6);
@@ -182,6 +284,11 @@ static void cpuOut(u16 address, u8 data) {
 			sgVdpDataWrite(data);
 		} else {
 			sgVdpControl(data);
+		}
+		return;
+	case 3:
+		if (sg.model == SG_SC3000) {
+			ppiWrite(address & 3, data);
 		}
 		return;
 	}
@@ -222,6 +329,10 @@ void sgPower(void) {
 	memset(sg.canvas, 0, sizeof(u32) * SG_SCREEN_WIDTH * SG_SCREEN_HEIGHT);
 	memset(sg.picture, 0, sizeof(u32) * SG_SCREEN_WIDTH * SG_SCREEN_HEIGHT);
 
+	memset(&sg.ppi, 0, sizeof(sg.ppi));
+	sg.ppi.portCLowerInput = sg.ppi.portBInput = sg.ppi.portCHigherInput = sg.ppi.portAInput = 1;
+	sg.ppi.portA = sg.ppi.portB = sg.ppi.portC = 0xff;
+
 	sn76489Power(&sg.psg.chip);
 	threadFrequency(&sg.psgThread, sg.colorburst / 16.0);
 	for (int level = 0; level < 15; ++level) {
@@ -244,10 +355,17 @@ static const struct {
 #include "games.inc"
 };
 
+static int model = SG_SG1000;
+
+void sgSetModel(int which) {
+	model = which;
+}
+
 bool sgLoad(const u8* rom, size_t size, int region) {
 	void (*psgSample)(double) = sg.psgSample;
 	sgUnload();
 	sg.psgSample = psgSample;
+	sg.model = (u8) model;
 	if (!size) {
 		return false;
 	}
