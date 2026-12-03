@@ -208,6 +208,7 @@ void mcdCddClock(void);
 void mcdCddSample(void);
 void mcdCddProcess(void);
 void mcdCddInsert(void);
+void mcdCddEject(void);  // the tray opened by the player, to change the disc (ares has none)
 void mcdCddPower(void);
 bool mcdDiscRead(i32 sector, u8 data[2352]);  // a sector as it is on the disc; false if there is no disc
 

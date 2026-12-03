@@ -825,7 +825,7 @@ void mcdCddProcess(void) {
 			}
 			break;
 		case 0x1:  // stop
-			cdd.io.status = mcd.disc ? CDD_STOPPED : CDD_NO_DISC;
+			cdd.io.status = mcd.disc ? CDD_STOPPED : cdd.io.status == CDD_DOOR_OPENED ? CDD_DOOR_OPENED : CDD_NO_DISC;
 			cddStatus(0, 0, 0, 0, 0, 0, 0, 0);
 			break;
 		case 0x2:  // request: what the status reports
@@ -910,6 +910,14 @@ void mcdCddProcess(void) {
 	cdd.status[0] = cdd.io.status;
 	cddChecksum();
 	cdd.statusPending = 1;
+}
+
+void mcdCddEject(void) {
+	cdd.io.status = CDD_DOOR_OPENED;
+	cdd.io.sector = 0;
+	cdd.io.sample = 0;
+	cdd.io.track = 0;
+	cdd.io.tocRead = 0;
 }
 
 void mcdCddInsert(void) {
