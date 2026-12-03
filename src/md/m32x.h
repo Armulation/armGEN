@@ -32,6 +32,9 @@ struct M32xCpu {
 	struct SH2Registers start;  // the registers when the unit under way began
 	u32 startExceptions;
 	bool running;            // a unit is under way
+	bool leanStep;           // it is a lean unit (leanRun) stopped in its clock step
+	bool nested;             // it is being run by the other one, which waits for it (catchUp)
+	bool handedOver;         // it switched to the other one already (catchUp found more than lean units)
 	u32 done, at;            // the events it has finished; the one this run of it is at
 	u32 stage;               // where the event under way stopped (0: not started)
 	struct Thread* waiting;  // the part it stopped to let catch up

@@ -35,7 +35,7 @@ static inline u64 logged(struct M32xCpu* c, u64 value) {
 	return value;
 }
 
-static void step(struct M32xCpu* c, u32 clocks);
+static inline void step(struct M32xCpu* c, u32 clocks);
 static u32 busReadByte(struct M32xCpu* c, u32 address);
 static u32 busReadWord(struct M32xCpu* c, u32 address);
 static u32 busReadLong(struct M32xCpu* c, u32 address);
@@ -255,14 +255,24 @@ static void pwmRun(void) {
 
 // An SH-2's clock moves on, and it hands over to the other one or to the 68000 if they are behind and it
 // is time to look. The stages are where it can stop.
-static void stepNow(struct M32xCpu* c, u32 clocks) {
+static inline void advance(struct M32xCpu* c, u32 clocks) {
+	shFrtRun(&c->sh, clocks);
+	shWdtRun(&c->sh, clocks);
+	c->thread.clock += c->thread.scalar * clocks;
+	c->cyclesUntilSh2Sync -= (i32) clocks;
+	c->cyclesUntilM68kSync -= (i32) clocks;
+	m32x.vdp.framebufferWait -= (i32) clocks < m32x.vdp.framebufferWait ? (i32) clocks : m32x.vdp.framebufferWait;
+}
+
+enum { STEP_DONE, STEP_TO_OTHER, STEP_TO_M68K };
+
+static bool catchUp(struct M32xCpu* o, struct M32xCpu* c);
+
+// What the clock step comes to: done, or a handover to the other SH-2 or to the 68000, for which the
+// caller leaves.
+static int stepTry(struct M32xCpu* c, u32 clocks) {
 	if (c->stage == 0) {
-		shFrtRun(&c->sh, clocks);
-		shWdtRun(&c->sh, clocks);
-		c->thread.clock += c->thread.scalar * clocks;
-		c->cyclesUntilSh2Sync -= (i32) clocks;
-		c->cyclesUntilM68kSync -= (i32) clocks;
-		m32x.vdp.framebufferWait -= (i32) clocks < m32x.vdp.framebufferWait ? (i32) clocks : m32x.vdp.framebufferWait;
+		advance(c, clocks);
 		c->stage = 2;
 		if (c->cyclesUntilSh2Sync <= 0) {
 			c->cyclesUntilSh2Sync = 10;
@@ -272,8 +282,15 @@ static void stepNow(struct M32xCpu* c, u32 clocks) {
 	if (c->stage == 1) {
 		struct M32xCpu* other = c == &m32x.shm ? &m32x.shs : &m32x.shm;
 		if (other->thread.clock < c->thread.clock) {
-			c->waiting = &other->thread;
-			longjmp(c->yield, 1);
+			if (c->nested) {
+				c->waiting = &other->thread;
+				return STEP_TO_OTHER;
+			}
+			if (!catchUp(other, c)) {
+				c->waiting = &other->thread;
+				c->handedOver = true;
+				return STEP_TO_OTHER;
+			}
 		}
 		c->stage = 2;
 	}
@@ -286,17 +303,29 @@ static void stepNow(struct M32xCpu* c, u32 clocks) {
 	}
 	if (c->stage == 3 && md.cpuThread.clock < c->thread.clock) {
 		c->waiting = &md.cpuThread;
-		longjmp(c->yield, 1);
+		return STEP_TO_M68K;
 	}
 	c->stage = 0;
+	return STEP_DONE;
 }
 
-static void step(struct M32xCpu* c, u32 clocks) {
+static void stepNow(struct M32xCpu* c, u32 clocks) {
+	if (stepTry(c, clocks)) {
+		longjmp(c->yield, 1);
+	}
+}
+
+static inline void step(struct M32xCpu* c, u32 clocks) {
 	if (c->at < c->done) {
 		c->at++;
 		return;
 	}
-	stepNow(c, clocks);
+	// no handover can come of it
+	if (c->stage == 0 && c->cyclesUntilSh2Sync > (i32) clocks && c->cyclesUntilM68kSync > (i32) clocks) {
+		advance(c, clocks);
+	} else {
+		stepNow(c, clocks);
+	}
 	c->done = ++c->at;
 }
 
@@ -735,13 +764,234 @@ static void unit(struct M32xCpu* c) {
 	SH2_ONCE(S, S->dmac.dreq[1] = 0);
 }
 
+static u8 kinds[65536];
+
+// The rest of a lean unit after its clock.
+static inline void leanFinish(struct SH2* S, unsigned way, u16 opcode) {
+	u32 entry = (S->regs.PC - 4) >> 4 & 63;
+	S->regs.ID = 0;
+	S->cache.lrus[entry] = S->cache.lruUpdate[way][S->cache.lrus[entry]];
+	shExecute(S, opcode);
+	shNextPC(S);
+	S->dmac.dreq[1] = 0;
+}
+
+// Whether the timers' next clock, if they count in it, gives them no interrupt to ask for: what shFrtRun
+// and shWdtRun would find for a single count.
+static inline bool timersQuiet(const struct SH2* S) {
+	static const u8 frtShifts[4] = { 3, 5, 7, 0 }, wdtShifts[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
+	u32 counts = (S->frt.counter + 1) >> frtShifts[S->frt.tcr.cks];
+	if (counts > 1) {
+		return false;
+	}
+	if (counts) {
+		u32 next = (u32) S->frt.frc + 1;
+		if ((S->frt.tier.ovie & (S->frt.ftcsr.ovf | (next == 0x10000))) | (S->frt.tier.ociae & (S->frt.ftcsr.ocfa | (S->frt.ocra == next)))
+		    | (S->frt.tier.ocibe & (S->frt.ftcsr.ocfb | (S->frt.ocrb == next)))) {
+			return false;
+		}
+	}
+	if (S->wdt.wtcsr.tme && !S->wdt.wtcsr.wtit) {
+		counts = (S->wdt.counter + 1) >> wdtShifts[S->wdt.wtcsr.cks];
+		if (counts > 1 || (counts && S->wdt.wtcnt == 0xff)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// How many clocks can pass before one leads to a handover, or the timers count to anything more than
+// their counts (a flag, an interrupt or a cleared counter, as shFrtRun and shWdtRun have it).
+static inline u32 leanBudget(const struct M32xCpu* c) {
+	static const u8 frtShifts[4] = { 3, 5, 7, 0 }, wdtShifts[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
+	const struct SH2* S = &c->sh;
+	i32 sync = c->cyclesUntilSh2Sync < c->cyclesUntilM68kSync ? c->cyclesUntilSh2Sync : c->cyclesUntilM68kSync;
+	u32 budget = sync > 1 ? (u32) sync - 1 : 0;
+	u32 frc = S->frt.frc, counts = 0x10000 - frc; // the counts before the next one that does more
+	if ((S->frt.tier.ovie & S->frt.ftcsr.ovf) | (S->frt.tier.ociae & S->frt.ftcsr.ocfa) | (S->frt.tier.ocibe & S->frt.ftcsr.ocfb)
+	    | (S->frt.ftcsr.cclra & S->frt.ftcsr.ocfa)) {
+		counts = 1;
+	}
+	if (S->frt.ocra > frc && S->frt.ocra - frc < counts) {
+		counts = S->frt.ocra - frc;
+	}
+	if (S->frt.ocrb > frc && S->frt.ocrb - frc < counts) {
+		counts = S->frt.ocrb - frc;
+	}
+	// (a counter may be past a count if the rate was changed)
+	i64 clocks = ((i64) counts << frtShifts[S->frt.tcr.cks]) - S->frt.counter - 1;
+	budget = clocks < budget ? (clocks > 0 ? (u32) clocks : 0) : budget;
+	if (S->wdt.wtcsr.tme && !S->wdt.wtcsr.wtit) {
+		clocks = ((i64) (0x100 - S->wdt.wtcnt) << wdtShifts[S->wdt.wtcsr.cks]) - S->wdt.counter - 1;
+		budget = clocks < budget ? (clocks > 0 ? (u32) clocks : 0) : budget;
+	}
+	return budget;
+}
+
+// Whether the rest of a lean unit after its clock would be lean still: nothing for the exception handler,
+// the interrupt controller or the DMA controller.
+static inline bool leanResumable(const struct SH2* S) {
+	return !S->exceptions && !shDmacReady(S, 0) && !shDmacReady(S, 1)
+	       && !(S->frt.pendingOutputIRQ | S->dmac.pendingIRQ | S->wdt.pendingIRQ | S->sci.pendingTransmitEmptyIRQ | S->sci.pendingReceiveFullIRQ);
+}
+
+static int leanRun(struct M32xCpu* c);
+
+// The other SH-2 (o), stopped in a lean unit's clock to let this one (c) catch up, now behind it: run
+// here while c waits in its own clock step, for as long as it does only lean units, which nothing outside
+// it sees. That is what switching to it would come to, without the switch. True when it hands back to
+// c; false when it comes to more than lean units (it stops where it would have, and is run as itself).
+static bool catchUp(struct M32xCpu* o, struct M32xCpu* c) {
+	struct SH2* S = &o->sh;
+	if (o->waiting != &c->thread || !o->running || !o->leanStep || !leanResumable(S)) {
+		return false;
+	}
+	o->waiting = NULL;
+	o->nested = true;
+	u32 address = S->regs.PC - 4;
+	int way = shCachePeek(S, address);
+	u16 opcode = (u16) shLineRead(&S->cache.lines[(u32) way << 6 | (address >> 4 & 63)], SH2_WORD, address);
+	int r = stepTry(o, 1);
+	if (!r) {
+		o->leanStep = false;
+		o->running = false;
+		leanFinish(S, (unsigned) way, opcode);
+		r = leanRun(o);
+	}
+	o->nested = false;
+	return r == STEP_TO_OTHER;
+}
+
+// Units that can't stop partway, done without the log, for as long as they come: instructions from the
+// cache that touch only the registers, in clocks that lead to no handover, with no interrupt to take
+// before them and nothing for the interrupt or DMA controllers to do after them. What else a unit looks
+// at can't change while only these run. It comes to a unit that isn't lean (STEP_DONE), or, when it is
+// run by the other SH-2 (nested), to a handover.
+static int leanRun(struct M32xCpu* c) {
+	struct SH2* S = &c->sh;
+	if (!m32x.io.adapterReset || !leanResumable(S)) {
+		return STEP_DONE;
+	}
+	u32 line = 1; // the cache line found last, and its way
+	int way = -1;
+	u32 mask = 16; // the interrupt mask irq was found for
+	unsigned irq = 0;
+	while (true) {
+		// As many as the budget allows, with their clocks and the timers' counts all at once after.
+		u32 budget = leanBudget(c), used = 0;
+		for (; used < budget; ++used) {
+			if (!S->regs.ID && S->regs.PPM == SH2_BRANCH_STEP) {
+				if (S->regs.SR.I != mask) {
+					mask = S->regs.SR.I;
+					irq = irqPending(c);
+				}
+				if (irq) {
+					break;
+				}
+			}
+			u32 address = S->regs.PC - 4;
+			if ((address & ~15u) != line) {
+				way = address >> 29 == SH2_AREA_CACHED ? shCachePeek(S, address) : -1;
+				if (way < 0) {
+					break;
+				}
+				line = address & ~15u;
+			}
+			u16 opcode = (u16) shLineRead(&S->cache.lines[(u32) way << 6 | (address >> 4 & 63)], SH2_WORD, address);
+			if (kinds[opcode] != SH2_KIND_REGISTERS && (kinds[opcode] != SH2_KIND_REGISTERS_OUTSIDE_SLOT || S->regs.PPM != SH2_BRANCH_STEP)) {
+				break;
+			}
+			if (m32x.trace) {
+				m32x.trace(c == &m32x.shs, S->regs.PC, S->regs.R[0] ^ S->regs.R[15] ^ S->regs.PR);
+			}
+			leanFinish(S, (unsigned) way, opcode);
+		}
+		if (used) {
+			advance(c, used);
+		}
+		if (used < budget) {
+			return STEP_DONE;
+		}
+		// Then one at a time, the timers counting or a handover coming in its clock.
+		if (!S->regs.ID && S->regs.PPM == SH2_BRANCH_STEP) {
+			if (S->regs.SR.I != mask) {
+				mask = S->regs.SR.I;
+				irq = irqPending(c);
+			}
+			if (irq) {
+				return STEP_DONE;
+			}
+		}
+		if (!timersQuiet(S)) {
+			return STEP_DONE;
+		}
+		u32 address = S->regs.PC - 4;
+		if ((address & ~15u) != line) {
+			way = address >> 29 == SH2_AREA_CACHED ? shCachePeek(S, address) : -1;
+			if (way < 0) {
+				return STEP_DONE;
+			}
+			line = address & ~15u;
+		}
+		u32 entry = address >> 4 & 63;
+		u16 opcode = (u16) shLineRead(&S->cache.lines[(u32) way << 6 | entry], SH2_WORD, address);
+		if (kinds[opcode] != SH2_KIND_REGISTERS && (kinds[opcode] != SH2_KIND_REGISTERS_OUTSIDE_SLOT || S->regs.PPM != SH2_BRANCH_STEP)) {
+			return STEP_DONE;
+		}
+		if (m32x.trace) {
+			m32x.trace(c == &m32x.shs, S->regs.PC, S->regs.R[0] ^ S->regs.R[15] ^ S->regs.PR);
+		}
+		if (c->cyclesUntilSh2Sync > 1 && c->cyclesUntilM68kSync > 1) {
+			advance(c, 1);
+		} else {
+			// A handover may come of the clock: the unit as run would leave it, with what it looked at.
+			c->start = S->regs;
+			c->startExceptions = S->exceptions;
+			c->running = true;
+			c->at = 0;
+			logged(c, 1);
+			if (!S->regs.ID) {
+				logged(c, irqPending(c));
+			}
+			c->leanStep = true;
+			int r = stepTry(c, 1);
+			if (r) {
+				if (c->nested) {
+					return r;
+				}
+				longjmp(c->yield, 1);
+			}
+			c->leanStep = false;
+			c->running = false;
+		}
+		leanFinish(S, (unsigned) way, opcode);
+	}
+}
+
 // Units for ever: it leaves by longjmp, and comes back to the unit it left.
 static void run(struct M32xCpu* c) {
 	while (true) {
+		if (c->running && c->leanStep) {
+			// Back to a lean unit's clock: the rest of it is lean too, unless what it looks at after the
+			// clock changed while it was away.
+			struct SH2* S = &c->sh;
+			c->leanStep = false;
+			if (leanResumable(S)) {
+				int way = shCachePeek(S, S->regs.PC - 4);
+				u16 opcode = (u16) shLineRead(&S->cache.lines[(u32) way << 6 | ((S->regs.PC - 4) >> 4 & 63)], SH2_WORD, S->regs.PC - 4);
+				c->leanStep = true;
+				stepNow(c, 1);
+				c->leanStep = false;
+				c->running = false;
+				leanFinish(S, (unsigned) way, opcode);
+				continue;
+			}
+		}
 		if (c->running) {
 			c->sh.regs = c->start;
 			c->sh.exceptions = c->startExceptions;
 		} else {
+			leanRun(c);
 			if (m32x.trace) {
 				m32x.trace(c == &m32x.shs, c->sh.regs.PC, c->sh.regs.R[0] ^ c->sh.regs.R[15] ^ c->sh.regs.PR);
 			}
@@ -766,7 +1016,8 @@ static void resume(struct M32xCpu* volatile c) {
 			}
 		} else if (c->waiting) {
 			struct M32xCpu* other = c == &m32x.shm ? &m32x.shs : &m32x.shm;
-			if (other->thread.clock < c->thread.clock) {
+			if (c->handedOver || other->thread.clock < c->thread.clock) {
+				c->handedOver = false;
 				c = other;
 				continue;
 			}
@@ -800,11 +1051,17 @@ static void cpuReset(struct M32xCpu* c, bool reset) {
 	c->vres.enable = 1;
 	// Whatever it was in the middle of is dropped.
 	c->running = false;
+	c->leanStep = false;
+	c->nested = false;
+	c->handedOver = false;
 	c->stage = 0;
 	c->waiting = NULL;
 }
 
 void m32xLoad(const u8* vectors, const u8* master, const u8* slave) {
+	for (u32 opcode = 0; opcode < 65536; ++opcode) {
+		kinds[opcode] = shKind((u16) opcode);
+	}
 	for (int n = 0; n < 128; ++n) {
 		m32x.vectors[n] = (u16) (vectors[n * 2] << 8 | vectors[n * 2 + 1]);
 	}

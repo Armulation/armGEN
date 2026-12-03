@@ -80,14 +80,14 @@ static void shCachePurge(struct SH2* S, unsigned ways) {
 
 // The timers, by the clocks that passed.
 static void shFrtRun(struct SH2* S, u32 cycles) {
-	static const u32 frequencies[4] = { 8, 32, 128, 1 };
-	u32 frequency = frequencies[S->frt.tcr.cks];
+	static const u8 shifts[4] = { 3, 5, 7, 0 }; // a count every 8, 32, 128 or 1 clocks
+	unsigned shift = shifts[S->frt.tcr.cks];
 	S->frt.counter += cycles;
-	u32 increments = S->frt.counter / frequency;
-	S->frt.counter -= increments * frequency;
+	u32 increments = S->frt.counter >> shift;
 	if (!increments) {
 		return;
 	}
+	S->frt.counter &= (1u << shift) - 1;
 	u16 prevFrc = S->frt.frc;
 	S->frt.frc = (u16) (S->frt.frc + increments);
 	S->frt.ftcsr.ovf |= S->frt.frc < prevFrc;
@@ -100,18 +100,18 @@ static void shFrtRun(struct SH2* S, u32 cycles) {
 }
 
 static void shWdtRun(struct SH2* S, u32 cycles) {
-	static const u32 frequencies[8] = { 2, 64, 128, 256, 512, 1024, 4096, 8192 };
+	static const u8 shifts[8] = { 1, 6, 7, 8, 9, 10, 12, 13 }; // a count every 2 to 8192 clocks
 	// the watchdog mode (wtit) isn't there in ares
 	if (!S->wdt.wtcsr.tme || S->wdt.wtcsr.wtit) {
 		return;
 	}
-	u32 frequency = frequencies[S->wdt.wtcsr.cks];
+	unsigned shift = shifts[S->wdt.wtcsr.cks];
 	S->wdt.counter += cycles;
-	u32 increments = S->wdt.counter / frequency;
-	S->wdt.counter %= frequency;
+	u32 increments = S->wdt.counter >> shift;
 	if (!increments) {
 		return;
 	}
+	S->wdt.counter &= (1u << shift) - 1;
 	u8 prevWtcnt = S->wdt.wtcnt;
 	S->wdt.wtcnt = (u8) (S->wdt.wtcnt + increments);
 	if (S->wdt.wtcnt < prevWtcnt) {
@@ -169,6 +169,22 @@ static u64 shCacheLookup(struct SH2* S, unsigned size, u32 address) {
 	c->lrus[entry] = c->lruUpdate[way][lru];
 	c->tags[index] = tag;
 	return SH2_LOOKUP_FILL | index;
+}
+
+// The way that has address, or -1; nothing changes, as a read would (shCacheLookup) on a hit.
+static inline int shCachePeek(const struct SH2* S, u32 address) {
+	const struct SH2Cache* c = &S->cache;
+	if (!c->enable) {
+		return -1;
+	}
+	u32 entry = address >> 4 & 63;
+	u32 tag = address >> 10 & 0x7ffff;
+	for (int way = 3; way >= 0; --way) {
+		if (c->tags[way << 6 | entry] == tag) {
+			return way;
+		}
+	}
+	return -1;
 }
 
 static void shCacheWrite(struct SH2* S, unsigned size, u32 address, u32 data) {
@@ -413,6 +429,9 @@ static void shIllegalInstruction(struct SH2* S) {
 		sh##name(S, ##__VA_ARGS__); \
 		return
 #define br(id, name, ...) op(id, name, ##__VA_ARGS__)
+#define kind(id, name, ...) \
+	case id: \
+		return SH2_KIND_##name
 #define range16(lo, hi) lo ... hi
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wpedantic"
@@ -443,12 +462,7 @@ static void shExceptionHandler(struct SH2* S) {
 	}
 }
 
-static void shInstruction(struct SH2* S) {
-	SH2_STEP(S, 1);
-	shExceptionHandler(S);
-	ID = 0;
-	u16 opcode = (u16) readWord(PC - 4);
-	shExecute(S, opcode);
+static inline void shNextPC(struct SH2* S) {
 	switch (PPM) {
 	case SH2_BRANCH_STEP:
 		PC = PC + 2;
@@ -462,6 +476,15 @@ static void shInstruction(struct SH2* S) {
 		PPM = SH2_BRANCH_STEP;
 		break;
 	}
+}
+
+static void shInstruction(struct SH2* S) {
+	SH2_STEP(S, 1);
+	shExceptionHandler(S);
+	ID = 0;
+	u16 opcode = (u16) readWord(PC - 4);
+	shExecute(S, opcode);
+	shNextPC(S);
 }
 
 // The interrupt controller: the built-in peripherals' requests, after each instruction.
@@ -557,7 +580,7 @@ static void shDmacTransfer(struct SH2* S, unsigned c) {
 }
 
 // What a channel does now: 0 nothing, 1 a transfer, 2 nothing, and the other channel waits too.
-static unsigned shDmacReady(struct SH2* S, unsigned c) {
+static unsigned shDmacReady(const struct SH2* S, unsigned c) {
 	const struct DMAC* d = &S->dmac;
 	if (!(d->chcr[c].de && !d->chcr[c].te && d->dmaor.dme && !d->dmaor.nmif && !d->dmaor.ae)) {
 		return 0;

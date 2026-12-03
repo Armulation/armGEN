@@ -16,6 +16,9 @@
 
 // What the next instruction is to a branch: nothing, its delay slot, or the one after the slot.
 enum { SH2_BRANCH_STEP, SH2_BRANCH_SLOT, SH2_BRANCH_TAKE };
+// What an instruction touches (shKind): more than the registers, the registers only, or the registers only
+// when it isn't in a delay slot (a branch, which is an illegal instruction there).
+enum { SH2_KIND_OTHER, SH2_KIND_REGISTERS, SH2_KIND_REGISTERS_OUTSIDE_SLOT };
 
 enum {
 	SH2_RESET_COLD = 1 << 0,

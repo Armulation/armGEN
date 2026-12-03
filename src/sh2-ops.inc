@@ -903,3 +903,337 @@ static void shExecute(struct SH2* S, u16 opcode)
   br(0, ILLEGAL);
   }
 }
+
+enum {
+	SH2_KIND_ADD = SH2_KIND_REGISTERS,
+	SH2_KIND_ADDC = SH2_KIND_REGISTERS,
+	SH2_KIND_ADDI = SH2_KIND_REGISTERS,
+	SH2_KIND_ADDV = SH2_KIND_REGISTERS,
+	SH2_KIND_AND = SH2_KIND_REGISTERS,
+	SH2_KIND_ANDI = SH2_KIND_REGISTERS,
+	SH2_KIND_ANDM = SH2_KIND_OTHER,
+	SH2_KIND_BF = SH2_KIND_REGISTERS_OUTSIDE_SLOT,
+	SH2_KIND_BFS = SH2_KIND_REGISTERS_OUTSIDE_SLOT,
+	SH2_KIND_BRA = SH2_KIND_REGISTERS_OUTSIDE_SLOT,
+	SH2_KIND_BRAF = SH2_KIND_REGISTERS_OUTSIDE_SLOT,
+	SH2_KIND_BSR = SH2_KIND_REGISTERS_OUTSIDE_SLOT,
+	SH2_KIND_BSRF = SH2_KIND_REGISTERS_OUTSIDE_SLOT,
+	SH2_KIND_BT = SH2_KIND_REGISTERS_OUTSIDE_SLOT,
+	SH2_KIND_BTS = SH2_KIND_REGISTERS_OUTSIDE_SLOT,
+	SH2_KIND_CLRMAC = SH2_KIND_REGISTERS,
+	SH2_KIND_CLRT = SH2_KIND_REGISTERS,
+	SH2_KIND_CMPEQ = SH2_KIND_REGISTERS,
+	SH2_KIND_CMPGE = SH2_KIND_REGISTERS,
+	SH2_KIND_CMPGT = SH2_KIND_REGISTERS,
+	SH2_KIND_CMPHI = SH2_KIND_REGISTERS,
+	SH2_KIND_CMPHS = SH2_KIND_REGISTERS,
+	SH2_KIND_CMPIM = SH2_KIND_REGISTERS,
+	SH2_KIND_CMPPL = SH2_KIND_REGISTERS,
+	SH2_KIND_CMPPZ = SH2_KIND_REGISTERS,
+	SH2_KIND_CMPSTR = SH2_KIND_REGISTERS,
+	SH2_KIND_DIV0S = SH2_KIND_REGISTERS,
+	SH2_KIND_DIV0U = SH2_KIND_REGISTERS,
+	SH2_KIND_DIV1 = SH2_KIND_REGISTERS,
+	SH2_KIND_DMULS = SH2_KIND_REGISTERS,
+	SH2_KIND_DMULU = SH2_KIND_REGISTERS,
+	SH2_KIND_DT = SH2_KIND_REGISTERS,
+	SH2_KIND_EXTSB = SH2_KIND_REGISTERS,
+	SH2_KIND_EXTSW = SH2_KIND_REGISTERS,
+	SH2_KIND_EXTUB = SH2_KIND_REGISTERS,
+	SH2_KIND_EXTUW = SH2_KIND_REGISTERS,
+	SH2_KIND_ILLEGAL = SH2_KIND_OTHER,
+	SH2_KIND_JMP = SH2_KIND_REGISTERS_OUTSIDE_SLOT,
+	SH2_KIND_JSR = SH2_KIND_REGISTERS_OUTSIDE_SLOT,
+	SH2_KIND_LDCSR = SH2_KIND_REGISTERS,
+	SH2_KIND_LDCGBR = SH2_KIND_REGISTERS,
+	SH2_KIND_LDCVBR = SH2_KIND_REGISTERS,
+	SH2_KIND_LDCMSR = SH2_KIND_OTHER,
+	SH2_KIND_LDCMGBR = SH2_KIND_OTHER,
+	SH2_KIND_LDCMVBR = SH2_KIND_OTHER,
+	SH2_KIND_LDSMACH = SH2_KIND_REGISTERS,
+	SH2_KIND_LDSMACL = SH2_KIND_REGISTERS,
+	SH2_KIND_LDSPR = SH2_KIND_REGISTERS,
+	SH2_KIND_LDSMMACH = SH2_KIND_OTHER,
+	SH2_KIND_LDSMMACL = SH2_KIND_OTHER,
+	SH2_KIND_LDSMPR = SH2_KIND_OTHER,
+	SH2_KIND_MACW = SH2_KIND_OTHER,
+	SH2_KIND_MACL_ = SH2_KIND_OTHER,
+	SH2_KIND_MOV = SH2_KIND_REGISTERS,
+	SH2_KIND_MOVBL = SH2_KIND_OTHER,
+	SH2_KIND_MOVBL0 = SH2_KIND_OTHER,
+	SH2_KIND_MOVBL4 = SH2_KIND_OTHER,
+	SH2_KIND_MOVBLG = SH2_KIND_OTHER,
+	SH2_KIND_MOVBM = SH2_KIND_OTHER,
+	SH2_KIND_MOVBP = SH2_KIND_OTHER,
+	SH2_KIND_MOVBS = SH2_KIND_OTHER,
+	SH2_KIND_MOVBS0 = SH2_KIND_OTHER,
+	SH2_KIND_MOVBS4 = SH2_KIND_OTHER,
+	SH2_KIND_MOVBSG = SH2_KIND_OTHER,
+	SH2_KIND_MOVWL = SH2_KIND_OTHER,
+	SH2_KIND_MOVWL0 = SH2_KIND_OTHER,
+	SH2_KIND_MOVWL4 = SH2_KIND_OTHER,
+	SH2_KIND_MOVWLG = SH2_KIND_OTHER,
+	SH2_KIND_MOVWM = SH2_KIND_OTHER,
+	SH2_KIND_MOVWP = SH2_KIND_OTHER,
+	SH2_KIND_MOVWS = SH2_KIND_OTHER,
+	SH2_KIND_MOVWS0 = SH2_KIND_OTHER,
+	SH2_KIND_MOVWS4 = SH2_KIND_OTHER,
+	SH2_KIND_MOVWSG = SH2_KIND_OTHER,
+	SH2_KIND_MOVLL = SH2_KIND_OTHER,
+	SH2_KIND_MOVLL0 = SH2_KIND_OTHER,
+	SH2_KIND_MOVLL4 = SH2_KIND_OTHER,
+	SH2_KIND_MOVLLG = SH2_KIND_OTHER,
+	SH2_KIND_MOVLM = SH2_KIND_OTHER,
+	SH2_KIND_MOVLP = SH2_KIND_OTHER,
+	SH2_KIND_MOVLS = SH2_KIND_OTHER,
+	SH2_KIND_MOVLS0 = SH2_KIND_OTHER,
+	SH2_KIND_MOVLS4 = SH2_KIND_OTHER,
+	SH2_KIND_MOVLSG = SH2_KIND_OTHER,
+	SH2_KIND_MOVI = SH2_KIND_REGISTERS,
+	SH2_KIND_MOVWI = SH2_KIND_OTHER,
+	SH2_KIND_MOVLI = SH2_KIND_OTHER,
+	SH2_KIND_MOVA = SH2_KIND_REGISTERS,
+	SH2_KIND_MOVT = SH2_KIND_REGISTERS,
+	SH2_KIND_MULL = SH2_KIND_REGISTERS,
+	SH2_KIND_MULS = SH2_KIND_REGISTERS,
+	SH2_KIND_MULU = SH2_KIND_REGISTERS,
+	SH2_KIND_NEG = SH2_KIND_REGISTERS,
+	SH2_KIND_NEGC = SH2_KIND_REGISTERS,
+	SH2_KIND_NOP = SH2_KIND_REGISTERS,
+	SH2_KIND_NOT = SH2_KIND_REGISTERS,
+	SH2_KIND_OR = SH2_KIND_REGISTERS,
+	SH2_KIND_ORI = SH2_KIND_REGISTERS,
+	SH2_KIND_ORM = SH2_KIND_OTHER,
+	SH2_KIND_ROTCL = SH2_KIND_REGISTERS,
+	SH2_KIND_ROTCR = SH2_KIND_REGISTERS,
+	SH2_KIND_ROTL = SH2_KIND_REGISTERS,
+	SH2_KIND_ROTR = SH2_KIND_REGISTERS,
+	SH2_KIND_RTE = SH2_KIND_OTHER,
+	SH2_KIND_RTS = SH2_KIND_REGISTERS_OUTSIDE_SLOT,
+	SH2_KIND_SETT = SH2_KIND_REGISTERS,
+	SH2_KIND_SHAL = SH2_KIND_REGISTERS,
+	SH2_KIND_SHAR = SH2_KIND_REGISTERS,
+	SH2_KIND_SHLL = SH2_KIND_REGISTERS,
+	SH2_KIND_SHLL2 = SH2_KIND_REGISTERS,
+	SH2_KIND_SHLL8 = SH2_KIND_REGISTERS,
+	SH2_KIND_SHLL16 = SH2_KIND_REGISTERS,
+	SH2_KIND_SHLR = SH2_KIND_REGISTERS,
+	SH2_KIND_SHLR2 = SH2_KIND_REGISTERS,
+	SH2_KIND_SHLR8 = SH2_KIND_REGISTERS,
+	SH2_KIND_SHLR16 = SH2_KIND_REGISTERS,
+	SH2_KIND_SLEEP = SH2_KIND_REGISTERS,
+	SH2_KIND_STCSR = SH2_KIND_REGISTERS,
+	SH2_KIND_STCGBR = SH2_KIND_REGISTERS,
+	SH2_KIND_STCVBR = SH2_KIND_REGISTERS,
+	SH2_KIND_STCMSR = SH2_KIND_OTHER,
+	SH2_KIND_STCMGBR = SH2_KIND_OTHER,
+	SH2_KIND_STCMVBR = SH2_KIND_OTHER,
+	SH2_KIND_STSMACH = SH2_KIND_REGISTERS,
+	SH2_KIND_STSMACL = SH2_KIND_REGISTERS,
+	SH2_KIND_STSPR = SH2_KIND_REGISTERS,
+	SH2_KIND_STSMMACH = SH2_KIND_OTHER,
+	SH2_KIND_STSMMACL = SH2_KIND_OTHER,
+	SH2_KIND_STSMPR = SH2_KIND_OTHER,
+	SH2_KIND_SUB = SH2_KIND_REGISTERS,
+	SH2_KIND_SUBC = SH2_KIND_REGISTERS,
+	SH2_KIND_SUBV = SH2_KIND_REGISTERS,
+	SH2_KIND_SWAPB = SH2_KIND_REGISTERS,
+	SH2_KIND_SWAPW = SH2_KIND_REGISTERS,
+	SH2_KIND_TAS = SH2_KIND_OTHER,
+	SH2_KIND_TRAPA = SH2_KIND_OTHER,
+	SH2_KIND_TST = SH2_KIND_REGISTERS,
+	SH2_KIND_TSTI = SH2_KIND_REGISTERS,
+	SH2_KIND_TSTM = SH2_KIND_OTHER,
+	SH2_KIND_XOR = SH2_KIND_REGISTERS,
+	SH2_KIND_XORI = SH2_KIND_REGISTERS,
+	SH2_KIND_XORM = SH2_KIND_OTHER,
+	SH2_KIND_XTRCT = SH2_KIND_REGISTERS,
+};
+
+static inline u8 shKind(u16 opcode)
+{
+  #define n   (opcode >> 8 & 0x00f)
+  #define m   (opcode >> 4 & 0x00f)
+  #define i   (opcode >> 0 & 0x0ff)
+  #define d4  (opcode >> 0 & 0x00f)
+  #define d8  (opcode >> 0 & 0x0ff)
+  #define d12 (opcode >> 0 & 0xfff)
+  switch(opcode >> 8 & 0x00f0 | opcode & 0x000f) {
+  kind(0x04, MOVBS0, m, n);                     //MOV.B   Rm,@(R0,Rn)
+  kind(0x05, MOVWS0, m, n);                     //MOV.W   Rm,@(R0,Rn)
+  kind(0x06, MOVLS0, m, n);                     //MOV.L   Rm,@(R0,Rn)
+  kind(0x07, MULL, m, n);                       //MUL.L   Rm,Rn
+  kind(0x0c, MOVBL0, m, n);                     //MOV.B   @(R0,Rm),Rn
+  kind(0x0d, MOVWL0, m, n);                     //MOV.W   @(R0,Rm),Rn
+  kind(0x0e, MOVLL0, m, n);                     //MOV.L   @(R0,Rm),Rn
+  kind(0x0f, MACL_, m, n);                      //MAC.L   @Rm+,@Rn+
+  kind(range16(0x10, 0x1f), MOVLS4, m, d4, n);  //MOV.L   Rm,@(disp,Rn)
+  kind(0x20, MOVBS, m, n);                      //MOV.B   Rm,@Rn
+  kind(0x21, MOVWS, m, n);                      //MOV.W   Rm,@Rn
+  kind(0x22, MOVLS, m, n);                      //MOV.L   Rm,@Rn
+  kind(0x24, MOVBM, m, n);                      //MOV.B   Rm,@-Rn
+  kind(0x25, MOVWM, m, n);                      //MOV.W   Rm,@-Rn
+  kind(0x26, MOVLM, m, n);                      //MOV.L   Rm,@-Rn
+  kind(0x27, DIV0S, m, n);                      //DIV0S   Rm,Rn
+  kind(0x28, TST, m, n);                        //TST     Rm,Rn
+  kind(0x29, AND, m, n);                        //AND     Rm,Rn
+  kind(0x2a, XOR, m, n);                        //XOR     Rm,Rn
+  kind(0x2b, OR, m, n);                         //OR      Rm,Rn
+  kind(0x2c, CMPSTR, m, n);                     //CMP/STR Rm,Rn
+  kind(0x2d, XTRCT, m, n);                      //XTRCT   Rm,Rn
+  kind(0x2e, MULU, m, n);                       //MULU    Rm,Rn
+  kind(0x2f, MULS, m, n);                       //MULS    Rm,Rn
+  kind(0x30, CMPEQ, m, n);                      //CMP/EQ  Rm,Rn
+  kind(0x32, CMPHS, m, n);                      //CMP/HS  Rm,Rn
+  kind(0x33, CMPGE, m, n);                      //CMP/GE  Rm,Rn
+  kind(0x34, DIV1, m, n);                       //DIV1    Rm,Rn
+  kind(0x35, DMULU, m, n);                      //DMULU.L Rm,Rn
+  kind(0x36, CMPHI, m, n);                      //CMP/HI  Rm,Rn
+  kind(0x37, CMPGT, m, n);                      //CMP/GT  Rm,Rn
+  kind(0x38, SUB, m, n);                        //SUB     Rm,Rn
+  kind(0x3a, SUBC, m, n);                       //SUBC    Rm,Rn
+  kind(0x3b, SUBV, m, n);                       //SUBV    Rm,Rn
+  kind(0x3c, ADD, m, n);                        //ADD     Rm,Rn
+  kind(0x3d, DMULS, m, n);                      //DMULS.L Rm,Rn
+  kind(0x3e, ADDC, m, n);                       //ADDC    Rm,Rn
+  kind(0x3f, ADDV, m, n);                       //ADDV    Rm,Rn
+  kind(0x4f, MACW, m, n);                       //MAC.W   @Rm+,@Rn+
+  kind(range16(0x50, 0x5f), MOVLL4, m, d4, n);  //MOV.L   @(disp,Rm),Rn
+  kind(0x60, MOVBL, m, n);                      //MOV.B   @Rm,Rn
+  kind(0x61, MOVWL, m, n);                      //MOV.W   @Rm,Rn
+  kind(0x62, MOVLL, m, n);                      //MOV.L   @Rm,Rn
+  kind(0x63, MOV, m, n);                        //MOV     Rm,Rn
+  kind(0x64, MOVBP, m, n);                      //MOV.B   @Rm+,Rn
+  kind(0x65, MOVWP, m, n);                      //MOV.W   @Rm+,Rn
+  kind(0x66, MOVLP, m, n);                      //MOV.L   @Rm+,Rn
+  kind(0x67, NOT, m, n);                        //NOT     Rm,Rn
+  kind(0x68, SWAPB, m, n);                      //SWAP.B  Rm,Rn
+  kind(0x69, SWAPW, m, n);                      //SWAP.W  Rm,Rn
+  kind(0x6a, NEGC, m, n);                       //NEGC    Rm,Rn
+  kind(0x6b, NEG, m, n);                        //NEG     Rm,Rn
+  kind(0x6c, EXTUB, m, n);                      //EXTU.B  Rm,Rn
+  kind(0x6d, EXTUW, m, n);                      //EXTU.W  Rm,Rn
+  kind(0x6e, EXTSB, m, n);                      //EXTS.B  Rm,Rn
+  kind(0x6f, EXTSW, m, n);                      //EXTS.W  Rm,Rn
+  kind(range16(0x70, 0x7f), ADDI, i, n);        //ADD     #imm,Rn
+  kind(range16(0x90, 0x9f), MOVWI, d8, n);      //MOV.W   @(disp,PC),Rn
+  kind(range16(0xa0, 0xaf), BRA, d12);          //BRA     disp
+  kind(range16(0xb0, 0xbf), BSR, d12);          //BSR     disp
+  kind(range16(0xd0, 0xdf), MOVLI, d8, n);      //MOV.L   @(disp.PC),Rn
+  kind(range16(0xe0, 0xef), MOVI, i, n);        //MOV     #imm,Rn
+  }
+  #undef n
+  #undef m
+  #undef i
+  #undef d4
+  #undef d8
+  #undef d12
+
+  #define n  (opcode >> 8 & 0x0f)
+  #define m  (opcode >> 4 & 0x0f)  //n for 0x80,0x81,0x84,0x85
+  #define i  (opcode >> 0 & 0xff)
+  #define d4 (opcode >> 0 & 0x0f)
+  #define d8 (opcode >> 0 & 0xff)
+  switch(opcode >> 8) {
+  kind(0x80, MOVBS4, d4, m);  //MOV.B  R0,@(disp,Rn)
+  kind(0x81, MOVWS4, d4, m);  //MOV.W  R0,@(disp,Rn)
+  kind(0x84, MOVBL4, m, d4);  //MOV.B  @(disp,Rm),R0
+  kind(0x85, MOVWL4, m, d4);  //MOV.W  @(disp,Rm),R0
+  kind(0x88, CMPIM, i);       //CMP/EQ #imm,R0
+  kind(0x89, BT, d8);         //BT     disp
+  kind(0x8b, BF, d8);         //BF     disp
+  kind(0x8d, BTS, d8);        //BT/S   disp
+  kind(0x8f, BFS, d8);        //BF/S   disp
+  kind(0xc0, MOVBSG, d8);     //MOV.B  R0,@(disp,GBR)
+  kind(0xc1, MOVWSG, d8);     //MOV.W  R0,@(disp,GBR)
+  kind(0xc2, MOVLSG, d8);     //MOV.L  R0,@(disp,GBR)
+  kind(0xc3, TRAPA, i);       //TRAPA  #imm
+  kind(0xc4, MOVBLG, d8);     //MOV.B  @(disp,GBR),R0
+  kind(0xc5, MOVWLG, d8);     //MOV.W  @(disp,GBR),R0
+  kind(0xc6, MOVLLG, d8);     //MOV.L  @(disp,GBR),R0
+  kind(0xc7, MOVA, d8);       //MOVA   @(disp,PC),R0
+  kind(0xc8, TSTI, i);        //TST    #imm,R0
+  kind(0xc9, ANDI, i);        //AND    #imm,R0
+  kind(0xca, XORI, i);        //XOR    #imm,R0
+  kind(0xcb, ORI, i);         //OR     #imm,R0
+  kind(0xcc, TSTM, i);        //TST.B  #imm,@(R0,GBR)
+  kind(0xcd, ANDM, i);        //AND.B  #imm,@(R0,GBR)
+  kind(0xce, XORM, i);        //XOR.B  #imm,@(R0,GBR)
+  kind(0xcf, ORM, i);         //OR.B   #imm,@(R0,GBR)
+  }
+  #undef n
+  #undef m
+  #undef i
+  #undef d4
+  #undef d8
+
+  #define n (opcode >> 8 & 0xf)
+  #define m (opcode >> 8 & 0xf)
+  switch(opcode >> 4 & 0x0f00 | opcode & 0x00ff) {
+  kind(0x002, STCSR, n);     //STC    SR,Rn
+  kind(0x003, BSRF, m);      //BSRF   Rm
+  kind(0x00a, STSMACH, n);   //STS    MACH,Rn
+  kind(0x012, STCGBR, n);    //STC    GBR,Rn
+  kind(0x01a, STSMACL, n);   //STS    MACL,Rn
+  kind(0x022, STCVBR, n);    //STC    VBR,Rn
+  kind(0x023, BRAF, m);      //BRAF   Rm
+  kind(0x029, MOVT, n);      //MOVT   Rn
+  kind(0x02a, STSPR, m);     //STS    PR,Rn
+  kind(0x400, SHLL, n);      //SHLL   Rn
+  kind(0x401, SHLR, n);      //SHLR   Rn
+  kind(0x402, STSMMACH, n);  //STS.L  MACH,@-Rn
+  kind(0x403, STCMSR, n);    //STC.L  SR,@-Rn
+  kind(0x404, ROTL, n);      //ROTL   Rn
+  kind(0x405, ROTR, n);      //ROTR   Rn
+  kind(0x406, LDSMMACH, m);  //LDS.L  @Rm+,MACH
+  kind(0x407, LDCMSR, m);    //LDC.L  @Rm+,SR
+  kind(0x408, SHLL2, n);     //SHLL2  Rn
+  kind(0x409, SHLR2, n);     //SHLR2  Rn
+  kind(0x40a, LDSMACH, m);   //LDS    Rm,MACH
+  kind(0x40b, JSR, m);       //JSR    @Rm
+  kind(0x40e, LDCSR, m);     //LDC    Rm,SR
+  kind(0x410, DT, n);        //DT     Rn
+  kind(0x411, CMPPZ, n);     //CMP/PZ Rn
+  kind(0x412, STSMMACL, n);  //STS.L  MACL,@-Rn
+  kind(0x413, STCMGBR, n);   //STC.L  GBR,@-Rn
+  kind(0x415, CMPPL, n);     //CMP/PL Rn
+  kind(0x416, LDSMMACL, m);  //LDS.L  @Rm+,MACL
+  kind(0x417, LDCMGBR, m);   //LDC.L  @Rm+,GBR
+  kind(0x418, SHLL8, n);     //SHLL8  Rn
+  kind(0x419, SHLR8, n);     //SHLR8  Rn
+  kind(0x41a, LDSMACL, m);   //LDS    Rm,MACL
+  kind(0x41b, TAS, n);       //TAS    @Rn
+  kind(0x41e, LDCGBR, m);    //LDC    Rm,GBR
+  kind(0x420, SHAL, n);      //SHAL   Rn
+  kind(0x421, SHAR, n);      //SHAR   Rn
+  kind(0x422, STSMPR, n);    //STS.L  PR,@-Rn
+  kind(0x423, STCMVBR, n);   //STC.L  VBR,@-Rn
+  kind(0x424, ROTCL, n);     //ROTCL  Rn
+  kind(0x425, ROTCR, n);     //ROTCR  Rn
+  kind(0x426, LDSMPR, m);    //LDS.L  @Rm+,PR
+  kind(0x427, LDCMVBR, m);   //LDC.L  @Rm+,VBR
+  kind(0x428, SHLL16, n);    //SHLL16 Rn
+  kind(0x429, SHLR16, n);    //SHLR16 Rn
+  kind(0x42a, LDSPR, m);     //LDS    Rm,PR
+  kind(0x42b, JMP, m);       //JMP    @Rm
+  kind(0x42e, LDCVBR, m);    //LDC    Rm,VBR
+  }
+  #undef n
+  #undef m
+
+  switch(opcode) {
+  kind(0x0008, CLRT);    //CLRT
+  kind(0x0009, NOP);     //NOP
+  kind(0x000b, RTS);     //RTS
+  kind(0x0018, SETT);    //SETT
+  kind(0x0019, DIV0U);   //DIV0U
+  kind(0x001b, SLEEP);   //SLEEP
+  kind(0x0028, CLRMAC);  //CLRMAC
+  kind(0x002b, RTE);     //RTE
+  }
+
+  switch(0) {
+  kind(0, ILLEGAL);
+  }
+  return SH2_KIND_OTHER;
+}
