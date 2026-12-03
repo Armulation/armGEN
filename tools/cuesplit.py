@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # cuesplit.py in.cue outdir: a cue sheet with one .bin for several tracks rewritten as one file per track
 # (outdir/disc.cue), which is the only form of an all-audio disc that ares lays out the way the cue
-# sheet says. For the checks against ares; armGEN reads either.
+# sheet says. For the checks against ares; magGEN reads either.
 import os, re, sys
 
 cue, out = sys.argv[1], sys.argv[2]

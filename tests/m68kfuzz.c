@@ -2,7 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-// m68kfuzz seed instructions: armGEN's 68000 run on random memory (m68kbus.h), printing its
+// m68kfuzz seed instructions: magGEN's 68000 run on random memory (m68kbus.h), printing its
 // registers and a hash of everything it did, to compare with ares's 68000 doing the same
 // (tools/ref/m68kref.cpp). TRACE=from prints every instruction from that one on.
 #include "../src/m68k.h"

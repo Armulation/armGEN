@@ -3,8 +3,8 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  * Ported from ares (ISC); see LICENSES/ISC-ares.txt. */
-#ifndef ARMGEN_MEMORY_H
-#define ARMGEN_MEMORY_H
+#ifndef MAGGEN_MEMORY_H
+#define MAGGEN_MEMORY_H
 
 #include "common.h"
 

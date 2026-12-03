@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 // sh2ref seed instructions: ares's SH-2 interpreter run on random memory (tests/sh2bus.h), printing
-// what tests/sh2fuzz.c prints for armGEN's. TRACE=from prints every instruction from that one on.
+// what tests/sh2fuzz.c prints for magGEN's. TRACE=from prints every instruction from that one on.
 #include <ares/ares.hpp>
 #include <component/processor/sh2/sh2.hpp>
 extern "C" {

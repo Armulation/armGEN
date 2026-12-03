@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 // ymref seed samples: ares's YM2413 given random register writes between samples, printing a hash of
-// what it played, as tests/ymfuzz.c does for armGEN's.
+// what it played, as tests/ymfuzz.c does for magGEN's.
 #include <ares/ares.hpp>
 #include <component/audio/ym2413/ym2413.hpp>
 #include <cmath>

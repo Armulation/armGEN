@@ -10,10 +10,10 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
-#if defined(__SSE2__) && !defined(ARMGEN_SCALAR)
+#if defined(__SSE2__) && !defined(MAGGEN_SCALAR)
 #define VDP_SSE2
 #include <emmintrin.h>
-#elif defined(__ARM_NEON) && !defined(ARMGEN_SCALAR)
+#elif defined(__ARM_NEON) && !defined(MAGGEN_SCALAR)
 #define VDP_NEON
 #include <arm_neon.h>
 #endif

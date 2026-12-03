@@ -3,8 +3,8 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  * Ported from ares (ISC); see LICENSES/ISC-ares.txt. */
-#ifndef ARMGEN_YM2612_H
-#define ARMGEN_YM2612_H
+#ifndef MAGGEN_YM2612_H
+#define MAGGEN_YM2612_H
 
 #include "common.h"
 

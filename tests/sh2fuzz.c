@@ -2,7 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-// sh2fuzz seed instructions: armGEN's SH-2 run on random memory (sh2bus.h), printing its registers and
+// sh2fuzz seed instructions: magGEN's SH-2 run on random memory (sh2bus.h), printing its registers and
 // a hash of everything it did, to compare with ares's SH-2 doing the same (tools/ref/sh2ref.cpp).
 // TRACE=from prints every instruction from that one on.
 #include "sh2bus.h"

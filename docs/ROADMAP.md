@@ -12,10 +12,10 @@ Each step ends with its part matching ares in `tools/gate.sh` or a test of its o
 3. **Mega CD.** The second 68000, the CD drive and its controller, the graphics ASIC, PCM, CD
    audio. Discs as cue sheets and CHD. Done; left: backup RAM files, subchannel files.
 4. **32X.** The two SH-2s, its frame buffer and PWM sound. Done; left: 32X games on CD.
-5. **Product.** A libretro core, the Armulators app, save states, run-ahead, rewind, netplay,
+5. **Product.** A libretro core, the Magulators app, save states, run-ahead, rewind, netplay,
    achievements, options.
 6. **Speed.** Line and span renderers checked against the pixel ones, the sound chips batched,
-   recompilers for the SH-2s, and Balanced and Fast modes as in the other Armulators cores.
+   recompilers for the SH-2s, and Balanced and Fast modes as in the other Magulators cores.
    Started on Exact: the VDPs are left behind the CPU while nothing could see them, the SH-2s run
    instructions that touch only their registers without the log and hand over to each other in
    place, and a column's pixels are mixed in one pass.
