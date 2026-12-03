@@ -906,7 +906,7 @@ static void readMsPort(unsigned port) {
 	case MS_DEVICE_MD_FIGHTING_PAD: {
 		u32 md6 = mdButtons(port);
 		pad = (md6 & MD_UP ? MS_UP : 0) | (md6 & MD_DOWN ? MS_DOWN : 0) | (md6 & MD_LEFT ? MS_LEFT : 0) | (md6 & MD_RIGHT ? MS_RIGHT : 0) |
-		      (md6 & MD_B ? MS_1 : 0) | (md6 & MD_C ? MS_2 : 0) | (md6 & MD_A ? MS_A : 0) | (md6 & MD_X ? MS_X : 0) |
+		      (md6 & MD_B ? MS_1 : 0) | (md6 & MD_C ? MS_C : 0) | (md6 & MD_A ? MS_A : 0) | (md6 & MD_X ? MS_X : 0) |
 		      (md6 & MD_Y ? MS_Y : 0) | (md6 & MD_Z ? MS_Z : 0) | (md6 & MD_MODE ? MS_MODE : 0) | (md6 & MD_START ? MS_MD_START : 0);
 		break;
 	}

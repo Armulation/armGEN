@@ -21,7 +21,7 @@ enum {
 };
 // A controller's buttons, and the console's (Pause on a Master System, Start on a Game Gear).
 enum { MS_UP = 1, MS_DOWN = 2, MS_LEFT = 4, MS_RIGHT = 8, MS_1 = 16, MS_2 = 32, MS_PAUSE = 64, MS_START = 64, MS_RESET = 128 };
-// A Mega Drive pad's other buttons (its B is 1 and C is 2), the paddle's and the Light Phaser's (1), and the
+// A Mega Drive pad's other buttons (its B is 1), the paddle's and the Light Phaser's (1), and the
 // mouse's (left 1, right 2).
 enum { MS_A = 1 << 8, MS_C = 1 << 9, MS_X = 1 << 10, MS_Y = 1 << 11, MS_Z = 1 << 12, MS_MODE = 1 << 13, MS_MD_START = 1 << 14, MS_MIDDLE = 1 << 15 };
 // What is plugged into a controller port (ares/ms/controller).
