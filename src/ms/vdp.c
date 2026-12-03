@@ -335,7 +335,10 @@ static void dacRun(u8 x) {
 
 // io.cpp
 
+static void msVdpSync(void);
+
 u8 msVdpVcounterQuery(void) {
+	msVdpSync();
 	u32 v = V.io.vcounter;
 	if (ms.region != MS_PAL) {
 		switch (V.io.videoMode) {
@@ -352,6 +355,7 @@ u8 msVdpVcounterQuery(void) {
 }
 
 u8 msVdpHcounterQuery(void) {
+	msVdpSync();
 	int hcounter = (int) V.latch.hcounter;
 	if (hcounter >= 592) {
 		hcounter += 340;
@@ -360,10 +364,12 @@ u8 msVdpHcounterQuery(void) {
 }
 
 void msVdpHcounterLatch(void) {
+	msVdpSync();
 	V.latch.hcounter = V.io.hcounter;
 }
 
 u8 msVdpDataRead(void) {
+	msVdpSync();
 	V.latch.control = 0;
 	u8 data = V.latch.vram;
 	V.latch.vram = readVram(V.io.address);
@@ -372,6 +378,7 @@ u8 msVdpDataRead(void) {
 }
 
 u8 msVdpStatus(void) {
+	msVdpSync();
 	V.latch.control = 0;
 	u8 data = (u8) (V.sprite.io.overflowIndex | V.sprite.io.collision << 5 | V.sprite.io.overflow << 6 | V.irq.frame.pending << 7);
 	V.sprite.io.overflowIndex = 0x1f;
@@ -384,6 +391,7 @@ u8 msVdpStatus(void) {
 }
 
 void msVdpDataWrite(u8 data) {
+	msVdpSync();
 	V.latch.control = 0;
 	// Writes to the data port set the VDP's read buffer.
 	V.latch.vram = data;
@@ -436,6 +444,7 @@ static void registerWrite(unsigned address, u8 data) {
 }
 
 void msVdpControl(u8 data) {
+	msVdpSync();
 	if (V.latch.control == 0) {
 		V.latch.control = 1;
 		V.io.address = (u16) ((V.io.address & 0x3f00) | data);
@@ -520,6 +529,18 @@ void msVdpRun(void) {
 			V.ended = 1;
 		}
 	} while (!(ms.cpuThread.clock < ms.vdpThread.clock));
+	// Nothing anything else sees happens before the next line begins (its interrupts, the frame's end):
+	// the CPU may leave the VDP behind until then, unless it reads or writes it (msVdpSync).
+	ms.vdpHorizon = V.position ? ms.vdpThread.clock + ms.vdpThread.scalar * (684u - V.position) : 0;
+}
+
+// The VDP brought to where ares would have it, before the CPU reads or writes it, and kept in step until
+// it runs again.
+static void msVdpSync(void) {
+	if (ms.vdpThread.clock < ms.cpuThread.clock) {
+		msVdpRun();
+	}
+	ms.vdpHorizon = 0;
 }
 
 void msVdpPower(void) {

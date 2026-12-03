@@ -81,7 +81,7 @@ static void opllRun(void) {
 // The CPU's clock moved on, and every other part caught up, in the order ares's scheduler has them.
 static inline void cpuStep(u32 clocks) {
 	ms.cpuThread.clock += ms.cpuThread.scalar * clocks;
-	if (ms.vdpThread.clock < ms.cpuThread.clock) {
+	if (ms.vdpThread.clock < ms.cpuThread.clock && ms.cpuThread.clock > ms.vdpHorizon) {
 		msVdpRun();
 	}
 	if (ms.psgThread.clock < ms.cpuThread.clock) {
@@ -453,6 +453,7 @@ void msPower(void) {
 	}
 	// The scheduler: each part's clock starts at its place in the order.
 	ms.cpuThread.clock = 0, ms.vdpThread.clock = 1, ms.psgThread.clock = 2, ms.opllThread.clock = 3;
+	ms.vdpHorizon = 0;
 	ms.frame = false;
 }
 

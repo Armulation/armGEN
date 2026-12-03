@@ -107,6 +107,8 @@ struct Ms {
 	bool hasOpll;     // the FM unit, in Japanese consoles
 	double colorburst;
 	struct Thread cpuThread, vdpThread, psgThread, opllThread;
+	// The clock past which the VDP, left behind the CPU while nothing could see it, has to be run (vdp.c).
+	u64 vdpHorizon;
 	struct Z80 z80;
 	u8 ram[0x2000];
 	struct {
