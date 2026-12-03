@@ -165,6 +165,10 @@ struct Ms {
 	u32 pad[2];
 	u8 console;
 	i32 axisX[2], axisY[2];
+	// Where a Light Phaser points: a pixel of the picture (x 0-255, y from its first line), when gunOn.
+	// Without it the phaser sees no light, as ares's does.
+	i16 gunX[2], gunY[2];
+	u8 gunOn[2], gunLatched[2];
 	// The devices in the ports (MS_DEVICE_*) and what each keeps.
 	struct {
 		u8 type;
@@ -231,6 +235,8 @@ void msVdpRun(void);
 u8 msVdpVcounterQuery(void);
 u8 msVdpHcounterQuery(void);
 void msVdpHcounterLatch(void);
+void msVdpBeam(int* line, int* dot);  // the line and pixel being drawn
+void msVdpLatchDot(int dot);          // the H counter as it is at that pixel, latched
 u8 msVdpDataRead(void);
 u8 msVdpStatus(void);
 void msVdpDataWrite(u8 data);

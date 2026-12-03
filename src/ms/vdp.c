@@ -370,6 +370,16 @@ void msVdpHcounterLatch(void) {
 	V.latch.hcounter = V.io.hcounter;
 }
 
+void msVdpBeam(int* line, int* dot) {
+	msVdpSync();
+	*line = (int) V.io.vcounter;
+	*dot = (int) V.io.hcounter >> 1;
+}
+
+void msVdpLatchDot(int dot) {
+	V.latch.hcounter = (u16) (dot << 1);
+}
+
 u8 msVdpDataRead(void) {
 	msVdpSync();
 	V.latch.control = 0;

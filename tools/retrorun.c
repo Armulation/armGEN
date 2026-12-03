@@ -19,7 +19,8 @@
 // Runs a game in any libretro core, headless, and writes its frames as pictures: the reference
 // emulators' side of the comparisons. The input file's lines are "frame port bits" with bits a
 // hex mask of libretro's joypad buttons (bit 0 B, 2 Select, 3 Start, 4 Up, 5 Down, 6 Left,
-// 7 Right, 8 A ...), then optionally the left stick's x and y, each holding from that frame on.
+// 7 Right, 8 A ...), then optionally the left stick's x and y (a light gun's aim too), each holding from
+// that frame on.
 
 static unsigned width, height, format = RETRO_PIXEL_FORMAT_0RGB1555;
 static uint32_t* frame;
@@ -140,6 +141,16 @@ static void inputPoll(void) {
 static int16_t inputState(unsigned port, unsigned device, unsigned index, unsigned id) {
 	if (port < 4 && device == RETRO_DEVICE_ANALOG && index == RETRO_DEVICE_INDEX_ANALOG_LEFT && id < 2) {
 		return sticks[port][id];
+	}
+	// a light gun points where the stick is, its trigger is B, and it is off the screen at the stick's corner
+	if (port < 4 && device == RETRO_DEVICE_LIGHTGUN) {
+		switch (id) {
+		case RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X: return sticks[port][0];
+		case RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y: return sticks[port][1];
+		case RETRO_DEVICE_ID_LIGHTGUN_TRIGGER: return pads[port] & 1;
+		case RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN: return sticks[port][0] == -32768 && sticks[port][1] == -32768;
+		}
+		return 0;
 	}
 	if (port >= 4 || device != RETRO_DEVICE_JOYPAD) {
 		return 0;

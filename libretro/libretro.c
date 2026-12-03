@@ -606,6 +606,9 @@ struct Shown {
 	size_t pitch;
 };
 
+static int shownLeft, shownTop;  // where the picture shown starts on an 8-bit system's canvas
+static unsigned shownWidth = 256, shownHeight = 192;
+
 // The part of the canvas shown: ares's active area, with as much of the border as chosen.
 static struct Shown drawPicture(void) {
 	struct Shown shown = {0, 0, 4.0 / 3.0, output, OUTPUT_WIDTH * sizeof(u16)};
@@ -678,6 +681,7 @@ static struct Shown drawPicture(void) {
 			}
 		}
 	}
+	shownLeft = (int) x, shownTop = (int) y;
 	u32 mask = colorCount - 1;
 	for (u32 r = 0; r < height; ++r) {
 		const u32* from = picture + (size_t) (y + r) * canvasWidth + x;
@@ -687,6 +691,7 @@ static struct Shown drawPicture(void) {
 		}
 	}
 	shown.width = width, shown.height = height;
+	shownWidth = width, shownHeight = height;
 	shown.aspect = (double) width / (double) height * pixelAspect;
 	return shown;
 }
@@ -956,10 +961,15 @@ static void readMsPort(unsigned port) {
 	case MS_DEVICE_LIGHT_PHASER: {
 		bool offscreen = inputState(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN) != 0;
 		pad = inputState(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_TRIGGER) ? MS_1 : 0;
+		int x = inputState(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X) + 32768;
+		int y = inputState(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y) + 32768;
 		if (port == 0) {
-			aimX = offscreen ? -1 : inputState(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X) + 32768;
-			aimY = offscreen ? -1 : inputState(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y) + 32768;
+			aimX = offscreen ? -1 : x, aimY = offscreen ? -1 : y;
 		}
+		// the screen's point on the canvas, and on the picture as the VDP counts it
+		ms.gunOn[port] = !offscreen;
+		ms.gunX[port] = (i16) (shownLeft + x * (int) shownWidth / 65536 - 13);
+		ms.gunY[port] = (i16) (shownTop + y * (int) shownHeight / 65536 - (ms.region == MS_PAL ? 48 : 27));
 		break;
 	}
 	}

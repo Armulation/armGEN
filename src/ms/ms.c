@@ -141,9 +141,25 @@ static u8 deviceRead(int n) {
 	switch (ms.device[n].type) {
 	case MS_DEVICE_GAMEPAD:
 		return gamepadRead(n);
-	case MS_DEVICE_LIGHT_PHASER:
-		// ares's: the trigger, and no light seen
-		return (u8) (0x6f | (!(held & MS_1)) << 4);
+	case MS_DEVICE_LIGHT_PHASER: {
+		// The trigger, and TH low while the beam is near where it points (not in ares, whose phaser sees
+		// nothing): the VDP latches the H counter as the light first reaches it.
+		u8 th = 1;
+		if (ms.gunOn[n] && ms.port[n].thDirection) {
+			int line, dot;
+			msVdpBeam(&line, &dot);
+			if (abs(line - ms.gunY[n]) <= 5 && abs(dot - ms.gunX[n]) <= 60) {
+				th = 0;
+				if (!ms.gunLatched[n]) {
+					msVdpLatchDot(ms.gunX[n]);
+					ms.gunLatched[n] = 1;
+				}
+			} else {
+				ms.gunLatched[n] = 0;
+			}
+		}
+		return (u8) (0x2f | th << 6 | (!(held & MS_1)) << 4);
+	}
 	case MS_DEVICE_PADDLE:
 		if (ms.device[n].secondNibble) {
 			data = (u8) BITS(ms.device[n].value, 4, 7);
