@@ -741,6 +741,8 @@ enum {
 	DEVICE_MS_PAD = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 2),
 	DEVICE_MS_MD3 = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 3),
 	DEVICE_MS_MD6 = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 4),
+	DEVICE_TEAM_PLAYER = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 5),
+	DEVICE_4WAY_PLAY = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 6),
 	DEVICE_MOUSE = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_MOUSE, 0),
 	DEVICE_PADDLE = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 0),
 	DEVICE_SPORTS_PAD = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 1),
@@ -756,8 +758,13 @@ static double paddlePosition[2];
 static int deviceFor(unsigned port) {
 	unsigned device = portDevice[port];
 	if (megaDrive()) {
+		// the 4-Way Play is in both ports when either has it
+		if (device == DEVICE_4WAY_PLAY || portDevice[port ^ 1] == DEVICE_4WAY_PLAY) {
+			return MD_PAD_4WAY_PLAY;
+		}
 		return device == RETRO_DEVICE_NONE ? MD_PAD_NONE : device == DEVICE_MD3 ? MD_PAD_CONTROL : device == DEVICE_MD6 ? MD_PAD_FIGHTING
-		       : device == DEVICE_MOUSE ? MD_PAD_MOUSE : sixButtons ? MD_PAD_FIGHTING : MD_PAD_CONTROL;
+		       : device == DEVICE_MOUSE ? MD_PAD_MOUSE : device == DEVICE_TEAM_PLAYER ? MD_PAD_TEAM_PLAYER
+		       : sixButtons ? MD_PAD_FIGHTING : MD_PAD_CONTROL;
 	}
 	switch (device) {
 	case RETRO_DEVICE_NONE: return MS_DEVICE_NONE;
@@ -787,6 +794,9 @@ static void plugDevices(void) {
 				msPlug((int) port, device);
 			}
 		}
+	}
+	if (megaDrive()) {
+		plugged[0] = md.ports[0].device, plugged[1] = md.ports[1].device;
 	}
 }
 
@@ -860,17 +870,26 @@ static void readKeyboard(void) {
 	memcpy(sg.keys, keys, sizeof(keys));
 }
 
-static void readMdPort(unsigned port) {
-	if (plugged[port] == MD_PAD_MOUSE) {
-		i32 x, y;
-		bool left, right, middle;
-		mouseInput(port, &x, &y, &left, &right, &middle);
-		md.mouseX[port] = x, md.mouseY[port] = y;
-		md.pads[port] = (left ? MD_MOUSE_LEFT : 0) | (right ? MD_MOUSE_RIGHT : 0) | (middle ? MD_MOUSE_MIDDLE : 0) |
-		                (held(port, RETRO_DEVICE_ID_JOYPAD_START) ? MD_MOUSE_START : 0);
-		return;
+// The frontend's players in turn: one for each port, or four for a Team Player or the 4-Way Play.
+static void readMdPorts(void) {
+	unsigned player = 0;
+	for (unsigned port = 0; port < 2; ++port) {
+		if (plugged[port] == MD_PAD_TEAM_PLAYER || (plugged[port] == MD_PAD_4WAY_PLAY && port == 0)) {
+			for (unsigned n = 0; n < 4; ++n) {
+				md.pads[(plugged[port] == MD_PAD_TEAM_PLAYER ? 4 * port : 0) + n] = mdButtons(player++);
+			}
+		} else if (plugged[port] == MD_PAD_MOUSE) {
+			i32 x, y;
+			bool left, right, middle;
+			mouseInput(player, &x, &y, &left, &right, &middle);
+			md.mouseX[port] = x, md.mouseY[port] = y;
+			md.pads[port] = (left ? MD_MOUSE_LEFT : 0) | (right ? MD_MOUSE_RIGHT : 0) | (middle ? MD_MOUSE_MIDDLE : 0) |
+			                (held(player, RETRO_DEVICE_ID_JOYPAD_START) ? MD_MOUSE_START : 0);
+			++player;
+		} else if (plugged[port] != MD_PAD_4WAY_PLAY) {
+			md.pads[port] = mdButtons(player++);
+		}
 	}
-	md.pads[port] = mdButtons(port);
 }
 
 static void readMsPort(unsigned port) {
@@ -941,9 +960,12 @@ static void readMsPort(unsigned port) {
 static void readPads(void) {
 	inputPoll();
 	aimX = aimY = -1;
+	if (megaDrive()) {
+		readMdPorts();
+	}
 	for (unsigned port = 0; port < 2; ++port) {
 		if (megaDrive()) {
-			readMdPort(port);
+			continue;
 		} else if (systemKind == SYSTEM_SG || systemKind == SYSTEM_SC) {
 			u8 pad = 0;
 			pad |= held(port, RETRO_DEVICE_ID_JOYPAD_UP) ? SG_UP : 0;
@@ -984,7 +1006,7 @@ static const struct retro_input_descriptor mdDescriptors[] = {
 	{ port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R, "Z" },                    \
 	{ port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT, "Mode" },            \
 	{ port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START, "Start" }
-	PAD(0), PAD(1),
+	PAD(0), PAD(1), PAD(2), PAD(3), PAD(4), PAD(5), PAD(6), PAD(7),
 #undef PAD
 	{ 0, 0, 0, 0, NULL },
 };
@@ -1022,6 +1044,8 @@ static void giveControllerInfo(void) {
 		{ "3-Button Pad", DEVICE_MD3 },
 		{ "6-Button Pad", DEVICE_MD6 },
 		{ "Mega Mouse", DEVICE_MOUSE },
+		{ "Team Player", DEVICE_TEAM_PLAYER },
+		{ "4-Way Play", DEVICE_4WAY_PLAY },
 		{ "None", RETRO_DEVICE_NONE },
 	};
 	static const struct retro_controller_description msDevices[] = {
@@ -1038,15 +1062,18 @@ static void giveControllerInfo(void) {
 	static const struct retro_controller_description padOnly[] = {
 		{ "Control Pad", RETRO_DEVICE_JOYPAD },
 	};
-	static struct retro_controller_info ports[3];
+	static struct retro_controller_info ports[9];
 	if (megaDrive()) {
-		ports[0] = ports[1] = (struct retro_controller_info) {mdDevices, 5};
-	} else if (systemKind == SYSTEM_MS) {
-		ports[0] = ports[1] = (struct retro_controller_info) {msDevices, 9};
+		// players 3 to 8, on a Team Player or the 4-Way Play
+		for (int n = 2; n < 8; ++n) {
+			ports[n] = (struct retro_controller_info) {padOnly, 1};
+		}
+		ports[0] = ports[1] = (struct retro_controller_info) {mdDevices, 7};
+		ports[8] = (struct retro_controller_info) {NULL, 0};
 	} else {
-		ports[0] = ports[1] = (struct retro_controller_info) {padOnly, 1};
+		ports[0] = ports[1] = systemKind == SYSTEM_MS ? (struct retro_controller_info) {msDevices, 9} : (struct retro_controller_info) {padOnly, 1};
+		ports[2] = (struct retro_controller_info) {NULL, 0};
 	}
-	ports[2] = (struct retro_controller_info) {NULL, 0};
 	environment(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, ports);
 }
 

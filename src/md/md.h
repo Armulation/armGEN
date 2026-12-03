@@ -30,7 +30,9 @@ enum {
 	MD_MOUSE_LEFT = 1 << 0, MD_MOUSE_RIGHT = 1 << 1, MD_MOUSE_MIDDLE = 1 << 2, MD_MOUSE_START = 1 << 3,
 };
 enum { MD_SCREEN_WIDTH = 1495 };
-enum { MD_PAD_NONE, MD_PAD_CONTROL, MD_PAD_FIGHTING, MD_PAD_MOUSE };  // three buttons; six; the Mega Mouse
+// Three buttons; six; the Mega Mouse; Sega's Team Player (four six-button pads in one port); EA's 4-Way
+// Play (four three-button pads, in both ports at once). The last two aren't in ares.
+enum { MD_PAD_NONE, MD_PAD_CONTROL, MD_PAD_FIGHTING, MD_PAD_MOUSE, MD_PAD_TEAM_PLAYER, MD_PAD_4WAY_PLAY };
 
 struct MdPixel {
 	u8 color, priority, backdrop;
@@ -327,6 +329,10 @@ struct Md {
 
 	struct MdVdp vdp;
 	struct MdPort ports[3];
+	// The pads in a 4-Way Play, and which of them port A reads (TH, TR and TL as port B last set them with
+	// up and down both low).
+	struct MdPort taps[4];
+	u8 wayLatch;
 	struct MdCart cart;
 	struct MdSvp svp;
 	struct MdMegasd megasd;
@@ -344,8 +350,9 @@ struct Md {
 	u32 heldCount, heldAt, heldCapacity;
 
 	// What each pad holds down (MD_* bits), set by the frontend; for a mouse, its buttons (MD_MOUSE_*) and
-	// how far it has moved since the game last read it (right and down are positive).
-	u32 pads[2];
+	// how far it has moved since the game last read it (right and down are positive). A Team Player's four
+	// pads are pads[4 * port] on, a 4-Way Play's pads[0] to [3].
+	u32 pads[8];
 	i32 mouseX[2], mouseY[2];
 
 	// For the tools: called before each of the 68000's instructions (with its PC and a mix of its state).

@@ -406,12 +406,54 @@ static void padWrite(struct MdPort* port, u8 data) {
 	port->select = BIT(data, 6);
 }
 
+// The Team Player: with TH low, each change of TH or TR moves on one nibble, TL echoing TR: 3, 15, 0, 0,
+// the four pads' types (1: six buttons), then each pad's up/down/left/right, B/C/A/Start and Z/Y/X/Mode.
+static u8 nibble(u32 held, unsigned which) {
+	static const u32 bits[3][4] = {{MD_UP, MD_DOWN, MD_LEFT, MD_RIGHT}, {MD_B, MD_C, MD_A, MD_START}, {MD_Z, MD_Y, MD_X, MD_MODE}};
+	u8 value = 15;
+	for (int n = 0; n < 4; ++n) {
+		value &= (u8) ~(held & bits[which][n] ? 1 << n : 0);
+	}
+	return value;
+}
+
+static u8 teamPlayerRead(const struct MdPort* port, unsigned n) {
+	u8 data;
+	switch (port->counter) {
+	case 0: data = 3; break;
+	case 1: data = 15; break;
+	case 2: case 3: data = 0; break;
+	case 4: case 5: case 6: case 7: data = 1; break;
+	default:
+		data = port->counter - 8 < 12 ? nibble(md.pads[4 * n + (port->counter - 8u) / 3], (port->counter - 8u) % 3) : 15;
+	}
+	return (u8) (data | port->tr << 4);
+}
+
+static void teamPlayerWrite(struct MdPort* port, u8 lines) {
+	u8 th = BIT(lines, 6), tr = BIT(lines, 5);
+	if (th) {
+		port->counter = 0;
+	} else if (th != port->th || tr != port->tr) {
+		port->counter = port->counter < 255 ? port->counter + 1 : 255;
+	}
+	port->th = th, port->tr = tr;
+}
+
 static void portUpdate(unsigned n) {
 	struct MdPort* port = &md.ports[n];
 	u8 inputData = 0x7f, inputMask = 0x7f;
+	struct MdPort* tap = &md.taps[md.wayLatch & 3];
 	if (port->device == MD_PAD_MOUSE) {
 		inputData = mouseRead(port);
 		inputMask = 0x1f;
+	} else if (port->device == MD_PAD_TEAM_PLAYER) {
+		inputData = teamPlayerRead(port, n);
+		inputMask = 0x1f;
+	} else if (port->device == MD_PAD_4WAY_PLAY) {
+		// port B is all outputs; port A reads the pad port B chose, or 0 on up and down (TH chosen: "here")
+		inputData = n ? 0x7f : md.wayLatch & 4 ? 0x7c : padRead(tap, md.pads[md.wayLatch & 3]);
+		inputMask = n ? 0x7f : 0x3f;
 	} else if (port->device) {
 		inputData = padRead(port, md.pads[n]);
 		inputMask = 0x3f;
@@ -422,6 +464,14 @@ static void portUpdate(unsigned n) {
 	port->dataLines = (u8) ((port->dataLatch & outputMask) | (port->dataLines & ~outputMask));
 	if (port->device == MD_PAD_MOUSE && prevLines != port->dataLines) {
 		mouseWrite(port, n, port->dataLines);
+	} else if (port->device == MD_PAD_TEAM_PLAYER && prevLines != port->dataLines) {
+		teamPlayerWrite(port, port->dataLines);
+	} else if (port->device == MD_PAD_4WAY_PLAY) {
+		if (n && !(port->dataLines & 3)) {
+			md.wayLatch = BITS(port->dataLines, 4, 6);
+		} else if (!n && prevLines != port->dataLines) {
+			padWrite(tap, port->dataLines);
+		}
 	} else if (port->device && prevLines != port->dataLines) {
 		padWrite(port, port->dataLines);
 	}
@@ -430,6 +480,8 @@ static void portUpdate(unsigned n) {
 static u8 portReadData(unsigned n) {
 	if (md.ports[n].device == MD_PAD_CONTROL || md.ports[n].device == MD_PAD_FIGHTING) {
 		padPoll(&md.ports[n], md.pads[n]);
+	} else if (md.ports[n].device == MD_PAD_4WAY_PLAY && !n) {
+		padPoll(&md.taps[md.wayLatch & 3], md.pads[md.wayLatch & 3]);
 	}
 	portUpdate(n);
 	return md.ports[n].dataLines;
@@ -811,6 +863,10 @@ void mdPower(bool reset) {
 			md.ports[n].serialTxBuffer = 0xff;
 			md.ports[n].serialRxBuffer = 0x00;
 		}
+		for (int n = 0; n < 4; ++n) {
+			md.taps[n] = (struct MdPort) {.device = MD_PAD_CONTROL, .select = 1};
+		}
+		md.wayLatch = 0;
 	}
 
 	// Each part's clock starts at its place in ares's scheduler: the cartridge's is first, then the timers
@@ -1151,6 +1207,13 @@ void mdPlug(int port, int device) {
 	if (p->device == device) {
 		return;
 	}
+	// the 4-Way Play takes both ports; taking it out of one leaves a pad in the other
+	int other = md.ports[~port & 1].device;
+	if (device == MD_PAD_4WAY_PLAY || other == MD_PAD_4WAY_PLAY) {
+		md.ports[port & 1].device = (u8) device;
+		mdPlug(~port & 1, device == MD_PAD_4WAY_PLAY ? MD_PAD_4WAY_PLAY : MD_PAD_CONTROL);
+		p->device = MD_PAD_NONE;
+	}
 	u8 control = p->control, dataLatch = p->dataLatch, dataLines = p->dataLines;
 	u8 serialControl = p->serialControl, serialTxBuffer = p->serialTxBuffer, serialRxBuffer = p->serialRxBuffer;
 	memset(p, 0, sizeof(*p));
@@ -1162,6 +1225,9 @@ void mdPlug(int port, int device) {
 		static const u8 status[10] = {0x0, 0xb, 0xf, 0xf};
 		p->th = p->tr = p->tl = 1;
 		memcpy(p->status, status, sizeof(status));
+	}
+	if (device == MD_PAD_TEAM_PLAYER) {
+		p->th = p->tr = 1;
 	}
 	struct Thread* t = &md.padThread[port & 1];
 	if (device != MD_PAD_FIGHTING && device != MD_PAD_MOUSE) {
