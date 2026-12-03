@@ -489,6 +489,37 @@ static void teamPlayerWrite(struct MdPort* port, u8 lines) {
 	port->th = th, port->tr = tr;
 }
 
+// The XE-1AP: each fall of TH starts its twelve nibbles over (buttons; the channels' high halves, then
+// low; the last buttons), one a read; TL tells which half of a byte it is, TR is high for the first
+// reads of each while it isn't ready.
+static u8 xe1apRead(struct MdPort* port, unsigned n) {
+	u32 held = md.pads[n];
+	const u8* axis = md.xeAxis[n];
+	u8 data;
+	switch (port->counter) {
+	case 0: data = (u8) (~((held & MD_XE_SELECT ? 1 : 0) | (held & MD_XE_START ? 2 : 0) | (held & MD_XE_E2 ? 4 : 0) | (held & MD_XE_E1 ? 8 : 0)) & 15); break;
+	case 1: data = (u8) (~((held & MD_XE_D ? 1 : 0) | (held & MD_XE_C ? 2 : 0) | (held & (MD_XE_B | MD_XE_B2) ? 4 : 0) | (held & (MD_XE_A | MD_XE_A2) ? 8 : 0)) & 15); break;
+	case 2: data = axis[0] >> 4; break;
+	case 3: data = axis[1] >> 4; break;
+	case 5: data = axis[2] >> 4; break;
+	case 6: data = axis[0] & 15; break;
+	case 7: data = axis[1] & 15; break;
+	case 9: data = axis[2] & 15; break;
+	case 4: case 8: data = 0; break;
+	case 11: data = (u8) (~((held & MD_XE_B2 ? 1 : 0) | (held & MD_XE_A2 ? 2 : 0) | (held & MD_XE_B ? 4 : 0) | (held & MD_XE_A ? 8 : 0)) & 15); break;
+	default: data = 15;
+	}
+	data |= (u8) ((port->counter & 1) << 4);
+	if (port->index) {
+		data |= port->index > 1 ? 0x20 : 0;
+		--port->index;
+	} else if (port->counter <= 10) {
+		++port->counter;
+		port->index = 3;
+	}
+	return data;
+}
+
 static void portUpdate(unsigned n) {
 	struct MdPort* port = &md.ports[n];
 	u8 inputData = 0x7f, inputMask = 0x7f;
@@ -504,6 +535,9 @@ static void portUpdate(unsigned n) {
 		u32 held = md.pads[n];
 		inputData = (u8) ((held & MD_GUN_B ? 1 : 0) | (held & MD_GUN_TRIGGER ? 2 : 0) | (held & MD_GUN_A ? 4 : 0) | (held & MD_GUN_START ? 8 : 0) | 0x40);
 		inputMask = 0x4f;
+	} else if (port->device == MD_PAD_XE1AP) {
+		inputData = port->status[0];
+		inputMask = 0x3f;
 	} else if (port->device == MD_PAD_JUSTIFIER) {
 		// with TH high, the 0x30 that says it is there; else the chosen gun's trigger and start, low when held
 		u32 held = md.pads[n + 4 * md.justifierGun];
@@ -525,6 +559,11 @@ static void portUpdate(unsigned n) {
 		mouseWrite(port, n, port->dataLines);
 	} else if (port->device == MD_PAD_TEAM_PLAYER && prevLines != port->dataLines) {
 		teamPlayerWrite(port, port->dataLines);
+	} else if (port->device == MD_PAD_XE1AP) {
+		if (port->th && !BIT(port->dataLines, 6)) {
+			port->counter = 0, port->index = 3;
+		}
+		port->th = BIT(port->dataLines, 6);
 	} else if (port->device == MD_PAD_JUSTIFIER) {
 		// TR chooses the gun; TH high asks whether it is there
 		md.justifierLines = port->dataLines & outputMask;
@@ -545,6 +584,8 @@ static u8 portReadData(unsigned n) {
 		padPoll(&md.ports[n], md.pads[n]);
 	} else if (md.ports[n].device == MD_PAD_4WAY_PLAY && !n) {
 		padPoll(&md.taps[md.wayLatch & 3], md.pads[md.wayLatch & 3]);
+	} else if (md.ports[n].device == MD_PAD_XE1AP) {
+		md.ports[n].status[0] = xe1apRead(&md.ports[n], n);  // a nibble a read
 	}
 	portUpdate(n);
 	return md.ports[n].dataLines;
@@ -990,7 +1031,7 @@ void mdPower(bool reset) {
 	}
 	md.vdpDue = md.vdpUntil = md.vdpHorizon = 0;
 	md.drawnFirst = ~0u, md.drawnLast = 0;
-	md.vdpLazy = !md.mega32X && !md.megaCD && md.cart.board != MD_BOARD_SVP && md.ports[0].device < MD_PAD_MENACER && md.ports[1].device < MD_PAD_MENACER;
+	md.vdpLazy = !md.mega32X && !md.megaCD && md.cart.board != MD_BOARD_SVP && !mdGun(md.ports[0].device) && !mdGun(md.ports[1].device);
 	md.active = MD_ACTIVE_CPU;
 }
 
@@ -1373,9 +1414,13 @@ void mdPlug(int port, int device) {
 	if (device == MD_PAD_TEAM_PLAYER) {
 		p->th = p->tr = 1;
 	}
+	if (device == MD_PAD_XE1AP) {
+		p->th = 1, p->counter = 11;
+		memset(md.xeAxis[port & 1], 128, 3);
+	}
 	padThreads();
 	// a light gun's pulse comes from the VDP at its own time: no running ahead of it
-	md.vdpLazy = md.vdpLazy && device < MD_PAD_MENACER;
+	md.vdpLazy = md.vdpLazy && !mdGun(device);
 }
 
 

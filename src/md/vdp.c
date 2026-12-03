@@ -1263,7 +1263,7 @@ static inline void htick(bool wide) {
 			v.state.hcounter = 0xe9;
 		}
 	}
-	if (md.ports[0].device >= MD_PAD_MENACER || md.ports[1].device >= MD_PAD_MENACER) {
+	if (mdGun(md.ports[0].device) || mdGun(md.ports[1].device)) {
 		gunTick(wide);
 	}
 	irqPoll();

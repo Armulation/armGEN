@@ -33,7 +33,13 @@ enum { MD_SCREEN_WIDTH = 1495 };
 // Three buttons; six; the Mega Mouse; Sega's Team Player (four six-button pads in one port); EA's 4-Way
 // Play (four three-button pads, in both ports at once). The last two aren't in ares.
 // The light guns: Sega's Menacer and Konami's Justifier (two guns on one plug); not in ares either.
-enum { MD_PAD_NONE, MD_PAD_CONTROL, MD_PAD_FIGHTING, MD_PAD_MOUSE, MD_PAD_TEAM_PLAYER, MD_PAD_4WAY_PLAY, MD_PAD_MENACER, MD_PAD_JUSTIFIER };
+// Dempa's XE-1AP analog pad comes after them (MD_PAD_XE1AP: not a light gun, despite where it is).
+enum { MD_PAD_NONE, MD_PAD_CONTROL, MD_PAD_FIGHTING, MD_PAD_MOUSE, MD_PAD_TEAM_PLAYER, MD_PAD_4WAY_PLAY, MD_PAD_MENACER, MD_PAD_JUSTIFIER, MD_PAD_XE1AP };
+// The XE-1AP's buttons (A' and B' are a second pair beside A and B), in pads[port].
+enum {
+	MD_XE_A = 1 << 0, MD_XE_B = 1 << 1, MD_XE_C = 1 << 2, MD_XE_D = 1 << 3, MD_XE_A2 = 1 << 4, MD_XE_B2 = 1 << 5,
+	MD_XE_E1 = 1 << 6, MD_XE_E2 = 1 << 7, MD_XE_START = 1 << 8, MD_XE_SELECT = 1 << 9,
+};
 // A light gun's buttons (in pads[port], the Justifier's second gun's in pads[port + 4]).
 enum { MD_GUN_TRIGGER = 1 << 0, MD_GUN_A = 1 << 1, MD_GUN_B = 1 << 2, MD_GUN_START = 1 << 3 };
 
@@ -372,6 +378,8 @@ struct Md {
 	i16 gunX[4], gunY[4];
 	u8 gunOn[4];
 	i16 gunLagH, gunLagV;
+	// An XE-1AP's stick across and down and its throttle, 0 to 255 (128 in the middle).
+	u8 xeAxis[2][3];
 	u8 justifierGun, justifierLines;
 
 	// For the tools: called before each of the 68000's instructions (with its PC and a mix of its state).
@@ -382,6 +390,10 @@ struct Md {
 };
 
 extern struct Md md;
+
+static inline bool mdGun(int device) {
+	return device == MD_PAD_MENACER || device == MD_PAD_JUSTIFIER;
+}
 
 // md.c
 bool mdLoad(const u8* rom, size_t size, const char* name, int region);  // region: MD_* or -1 to pick

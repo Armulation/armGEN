@@ -791,6 +791,7 @@ enum {
 	DEVICE_MOUSE = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_MOUSE, 0),
 	DEVICE_PADDLE = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 0),
 	DEVICE_SPORTS_PAD = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 1),
+	DEVICE_XE1AP = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 2),
 	DEVICE_PHASER = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_LIGHTGUN, 0),
 	DEVICE_MENACER = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_LIGHTGUN, 1),
 	DEVICE_JUSTIFIER = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_LIGHTGUN, 2),
@@ -812,6 +813,7 @@ static int deviceFor(unsigned port) {
 		return device == RETRO_DEVICE_NONE ? MD_PAD_NONE : device == DEVICE_MD3 ? MD_PAD_CONTROL : device == DEVICE_MD6 ? MD_PAD_FIGHTING
 		       : device == DEVICE_MOUSE ? MD_PAD_MOUSE : device == DEVICE_TEAM_PLAYER ? MD_PAD_TEAM_PLAYER
 		       : device == DEVICE_MENACER ? MD_PAD_MENACER : device == DEVICE_JUSTIFIER ? MD_PAD_JUSTIFIER
+		       : device == DEVICE_XE1AP ? MD_PAD_XE1AP
 		       : sixButtons ? MD_PAD_FIGHTING : MD_PAD_CONTROL;
 	}
 	switch (device) {
@@ -921,7 +923,7 @@ static void readKeyboard(void) {
 
 // A Mega Drive light gun: its buttons, and where it points on the picture (the lag the gun's light has,
 // for the Menacer, and the calibration chosen).
-static void mdGun(unsigned player, unsigned gun) {
+static void readGun(unsigned player, unsigned gun) {
 	bool offscreen = inputState(player, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN) != 0;
 	int x = inputState(player, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X) + 32768;
 	int y = inputState(player, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y) + 32768;
@@ -956,8 +958,26 @@ static void readMdPorts(void) {
 			++player;
 		} else if (plugged[port] == MD_PAD_MENACER || plugged[port] == MD_PAD_JUSTIFIER) {
 			for (int gun = 0; gun < (plugged[port] == MD_PAD_JUSTIFIER ? 2 : 1); ++gun) {
-				mdGun(player++, port + 2 * (unsigned) gun);
+				readGun(player++, port + 2 * (unsigned) gun);
 			}
+		} else if (plugged[port] == MD_PAD_XE1AP) {
+			// the left stick, the right stick's up and down as the throttle; A, B, C, D on the face
+			// buttons, A' and B' on the shoulders, E1 and E2 on the second shoulders
+			static const unsigned buttons[][2] = {
+				{RETRO_DEVICE_ID_JOYPAD_Y, MD_XE_A}, {RETRO_DEVICE_ID_JOYPAD_B, MD_XE_B}, {RETRO_DEVICE_ID_JOYPAD_A, MD_XE_C},
+				{RETRO_DEVICE_ID_JOYPAD_X, MD_XE_D}, {RETRO_DEVICE_ID_JOYPAD_L, MD_XE_A2}, {RETRO_DEVICE_ID_JOYPAD_R, MD_XE_B2},
+				{RETRO_DEVICE_ID_JOYPAD_L2, MD_XE_E1}, {RETRO_DEVICE_ID_JOYPAD_R2, MD_XE_E2},
+				{RETRO_DEVICE_ID_JOYPAD_START, MD_XE_START}, {RETRO_DEVICE_ID_JOYPAD_SELECT, MD_XE_SELECT},
+			};
+			u32 pad = 0;
+			for (size_t n = 0; n < sizeof(buttons) / sizeof(buttons[0]); ++n) {
+				pad |= held(player, buttons[n][0]) ? buttons[n][1] : 0;
+			}
+			md.pads[port] = pad;
+			md.xeAxis[port][0] = (u8) ((stick(player, RETRO_DEVICE_ID_ANALOG_X) + 32768) >> 8);
+			md.xeAxis[port][1] = (u8) ((stick(player, RETRO_DEVICE_ID_ANALOG_Y) + 32768) >> 8);
+			md.xeAxis[port][2] = (u8) ((32767 - inputState(player, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y)) >> 8);
+			++player;
 		} else if (plugged[port] != MD_PAD_4WAY_PLAY) {
 			md.pads[port] = mdButtons(player++);
 		}
@@ -1138,6 +1158,7 @@ static void giveControllerInfo(void) {
 		{ "4-Way Play", DEVICE_4WAY_PLAY },
 		{ "Menacer", DEVICE_MENACER },
 		{ "Justifier", DEVICE_JUSTIFIER },
+		{ "XE-1AP", DEVICE_XE1AP },
 		{ "None", RETRO_DEVICE_NONE },
 	};
 	static const struct retro_controller_description msDevices[] = {
@@ -1161,7 +1182,7 @@ static void giveControllerInfo(void) {
 		for (int n = 2; n < 8; ++n) {
 			ports[n] = (struct retro_controller_info) {padOnly, 1};
 		}
-		ports[0] = ports[1] = (struct retro_controller_info) {mdDevices, 9};
+		ports[0] = ports[1] = (struct retro_controller_info) {mdDevices, 10};
 		ports[8] = (struct retro_controller_info) {NULL, 0};
 	} else {
 		ports[0] = ports[1] = systemKind == SYSTEM_MS ? (struct retro_controller_info) {msDevices, 10} : (struct retro_controller_info) {padOnly, 1};
