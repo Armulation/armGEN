@@ -706,6 +706,11 @@ static int deviceTypes[2] = {MS_DEVICE_GAMEPAD, MS_DEVICE_GAMEPAD};
 static u8* biosBytes;
 static size_t biosSize;
 
+u8* msSaveMemory(size_t* size) {
+	*size = ms.cart.ram ? ms.cart.ramSize : 0;
+	return ms.cart.ram;
+}
+
 void msSetBios(const u8* rom, size_t size) {
 	free(biosBytes);
 	biosBytes = NULL, biosSize = 0;

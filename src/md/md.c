@@ -1141,6 +1141,25 @@ static bool loading32x;
 
 
 
+u8* mdSaveMemory(size_t* size) {
+	const struct MdCart* c = &md.cart;
+	if (c->m24c) {
+		*size = m24cSize(c->m24c);
+		return c->m24c->memory;
+	}
+	if (c->ram) {
+		*size = (size_t) (c->ramMask + 1) * (c->ramMode == 1 ? 2 : 1);
+		return c->ram;
+	}
+	*size = 0;
+	return NULL;
+}
+
+u8* mdBackupRam(size_t* size) {
+	*size = md.megaCD ? sizeof(mcd.bram) : 0;
+	return md.megaCD ? mcd.bram : NULL;
+}
+
 void mdSetPads(int first, int second) {
 	padTypes[0] = first;
 	padTypes[1] = second;
