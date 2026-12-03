@@ -16,3 +16,6 @@ Each step ends with its part matching ares in `tools/gate.sh` or a test of its o
    achievements, options.
 6. **Speed.** Line and span renderers checked against the pixel ones, the sound chips batched,
    recompilers for the SH-2s, and Balanced and Fast modes as in the other Armulators cores.
+   Started on Exact: the VDPs are left behind the CPU while nothing could see them, the SH-2s run
+   instructions that touch only their registers without the log and hand over to each other in
+   place, and a column's pixels are mixed in one pass.
