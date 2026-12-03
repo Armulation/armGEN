@@ -6,7 +6,8 @@
 // tools/genrun.c, for the two to be compared. system: ms or gg.
 // env: FRAMELOG (a line per frame: its number and the picture's hash), AUDIOOUT (prefix: each sound
 // chip's samples as 16-bit, in <prefix>.<chip>), INPUT=1 (buttons pressed on a schedule), RAWOUT and
-// RAWFRAME (one frame's canvas), REGION (NTSC-U, NTSC-J or PAL instead of the game's first choice)
+// RAWFRAME (one frame's canvas), REGION (NTSC-U, NTSC-J or PAL instead of the game's first choice),
+// NOHASH=1 (no hashes made, for timing)
 #include <ares/ares.hpp>
 #include <mia/mia.hpp>
 #include <atomic>
@@ -91,7 +92,10 @@ extern "C" void aresrunPwm(double left, double right) {
   }
 }
 
+static bool noHash = std::getenv("NOHASH");
+
 static uint64_t fnv(uint64_t hash, const void* data, size_t size) {
+  if(noHash) return hash;
   auto bytes = static_cast<const unsigned char*>(data);
   while(size--) { hash ^= *bytes++; hash *= 1099511628211ull; }
   return hash;

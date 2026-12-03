@@ -8,7 +8,7 @@
 // env: FRAMELOG (a line per frame: its number and the picture's hash), AUDIOOUT (prefix: each sound
 // chip's samples as 16-bit, in <prefix>.<chip>), INPUT=1 (buttons pressed on a schedule), RAWOUT and
 // RAWFRAME (one frame's canvas), REGION (NTSC-U, NTSC-J or PAL instead of the game's first choice),
-// PPMOUT (the last frame as a picture)
+// PPMOUT (the last frame as a picture), NOHASH=1 (no hashes made, for timing)
 #include "../src/md/m32x.h"
 #include "../src/md/mcd.h"
 #include "../src/md/md.h"
@@ -26,7 +26,12 @@ static FILE* opllOut;
 static uint64_t psgSamples, opllSamples;
 static bool stereo;
 
+static bool noHash;
+
 static uint64_t fnv(uint64_t hash, const void* data, size_t size) {
+	if (noHash) {
+		return hash;
+	}
 	const unsigned char* bytes = data;
 	while (size--) {
 		hash ^= *bytes++;
@@ -450,6 +455,7 @@ int main(int argc, char** argv) {
 		fprintf(stderr, "usage: genrun ms|gg|md|mcd|32x|sg game frames\n");
 		return 2;
 	}
+	noHash = getenv("NOHASH");
 	if (!strcmp(argv[1], "sg")) {
 		return sg1000(argv[2], strtoull(argv[3], NULL, 10));
 	}
