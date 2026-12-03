@@ -3,7 +3,7 @@
 # a schedule: every frame's picture and every sound chip's samples compared. A line of the list is
 # "ms|gg|md|mcd|32x|sg <path to a game, or a .zip of one>". ARESRUN and GENRUN name the two programs,
 # OUT where the work goes (default /tmp/armgen-gate), JOBS how many games run at once (default 4).
-# Zips are unpacked into OUT, never beside the game.
+# TIMEOUT how many seconds a run may take (default 900). Zips are unpacked into OUT, never beside the game.
 here=$(cd "$(dirname "$0")" && pwd); frames=${2:-1800}; out=${OUT:-/tmp/armgen-gate}; mkdir -p "$out"
 aresrun=${ARESRUN:-$here/../build-ref/b/aresrun}; genrun=${GENRUN:-$here/../build/genrun}
 one() {
@@ -17,8 +17,8 @@ one() {
 	local disc=; if [ $system = mcd ] && cue=$(find "$w/rom" -type f -iname '*.cue' | head -1) && [ -n "$cue" ] && [ "$game" != "${game%.md}" ]; then
 		python3 "$here/cuesplit.py" "$cue" "$w/rom/split"; disc=$w/rom/split/disc.cue
 	fi
-	(cd "$w" && DISC=$disc INPUT=1 FRAMELOG=$w/a.f AUDIOOUT=$w/a timeout 900 "$aresrun" $system "$game" $frames > "$w/a.out" 2>&1)
-	(cd "$w" && DISC=$disc INPUT=1 FRAMELOG=$w/m.f AUDIOOUT=$w/m timeout 900 "$genrun" $system "$game" $frames > "$w/m.out" 2>&1)
+	(cd "$w" && DISC=$disc INPUT=1 FRAMELOG=$w/a.f AUDIOOUT=$w/a timeout ${TIMEOUT:-900} "$aresrun" $system "$game" $frames > "$w/a.out" 2>&1)
+	(cd "$w" && DISC=$disc INPUT=1 FRAMELOG=$w/m.f AUDIOOUT=$w/m timeout ${TIMEOUT:-900} "$genrun" $system "$game" $frames > "$w/m.out" 2>&1)
 	r=same
 	[ -s "$w/a.f" ] && [ "$(wc -l < "$w/a.f")" = "$frames" ] || r="NO REFERENCE"
 	if [ "$r" = same ]; then
