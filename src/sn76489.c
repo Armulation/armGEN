@@ -29,8 +29,6 @@ void sn76489Clock(struct Sn76489* s, u8 output[4]) {
 	output[3] = noise->output ? noise->volume : 15;
 }
 
-void (*soundWrite)(int chip, u8 address, u8 data);
-
 void sn76489Write(struct Sn76489* s, u8 data) {
 	if (soundWrite) {
 		soundWrite(SOUND_SN76489, 0, data);

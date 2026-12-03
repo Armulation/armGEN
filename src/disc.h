@@ -7,6 +7,7 @@
 #define ARMGEN_DISC_H
 
 #include "common.h"
+#include "discaudio.h"
 
 // A compact disc as ares has one (nall/cd, nall/vfs/cdrom): 2352 bytes of data and 96 of subchannel for
 // every sector from the start of the lead-in to the end of the lead-out, and the session read back
@@ -42,6 +43,7 @@ struct Disc {
 	u8* hunk;
 	i32 hunkNumber;
 	void* files[100];  // FILE*
+	struct DiscAudio* audio[100];  // the files that are compressed audio, decoded instead of read
 	u32 fileCount;
 	struct DiscFileTrack {
 		u8 number, type;  // type: 0 audio, 1 raw data, 2 MODE1 (2048 bytes a sector)

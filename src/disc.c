@@ -567,7 +567,12 @@ static struct Disc* openCue(const char* path) {
 			file = (i32) disc->fileCount;
 			disc->files[disc->fileCount++] = opened;
 			const char* type = last ? last + 1 : "";
-			if (strcasestr(type, "WAVE")) {
+			// a compressed file, whatever the sheet calls it (often WAVE)
+			struct DiscAudio* audio = discAudioOpen(full, &fileSize);
+			if (audio) {
+				disc->audio[file] = audio;
+				fileOffset = 0;
+			} else if (strcasestr(type, "WAVE")) {
 				if (!wavData(opened, &fileOffset, &fileSize)) {
 					failed = true;
 				}
@@ -655,6 +660,7 @@ void discClose(struct Disc* disc) {
 	}
 	for (u32 n = 0; n < disc->fileCount; ++n) {
 		fclose(disc->files[n]);
+		discAudioClose(disc->audio[n]);
 	}
 	free(disc->hunk);
 	free(disc->subchannel);
@@ -729,9 +735,15 @@ void discRead(struct Disc* disc, i32 lba, u8 data[2352]) {
 			} else if (track->indices[i].file >= 0) {
 				u32 size = track->type == 2 ? 2048 : 2352;
 				FILE* file = disc->files[track->indices[i].file];
-				fseeko(file, (off_t) (track->indices[i].offset + (u64) (lba - track->indices[i].lba) * size), SEEK_SET);
-				if (fread(raw, 1, size, file) != size) {
-					// (past the end of a file that is short: the rest is silence)
+				u64 at = track->indices[i].offset + (u64) (lba - track->indices[i].lba) * size;
+				struct DiscAudio* audio = disc->audio[track->indices[i].file];
+				if (audio) {
+					discAudioRead(audio, at, raw, size);
+				} else {
+					fseeko(file, (off_t) at, SEEK_SET);
+					if (fread(raw, 1, size, file) != size) {
+						// (past the end of a file that is short: the rest is silence)
+					}
 				}
 			} else {
 				return;

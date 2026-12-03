@@ -9,12 +9,16 @@ endif()
 add_compile_options(-Wall -Wextra)
 
 # The emulator: the chips the consoles share, then each console.
-add_library(armgen STATIC src/memory.c src/sha256.c src/sn76489.c src/m24c.c src/ym2413.c src/ym2612.c src/ms/ms.c src/ms/vdp.c src/ms/cart.c src/md/md.c src/md/vdp.c src/md/apu.c src/md/svp.c src/md/megasd.c src/md/mcd.c src/md/mcdcpu.c src/md/m32x.c src/disc.c src/sg/sg.c src/sg/vdp.c)
+add_library(armgen STATIC src/memory.c src/sha256.c src/sound.c src/sn76489.c src/m24c.c src/ym2413.c src/ym2612.c src/ms/ms.c src/ms/vdp.c src/ms/cart.c src/md/md.c src/md/vdp.c src/md/apu.c src/md/svp.c src/md/megasd.c src/md/mcd.c src/md/mcdcpu.c src/md/m32x.c src/disc.c src/discaudio.c src/sg/sg.c src/sg/vdp.c)
 target_include_directories(armgen PUBLIC src)
 # CHD discs. (libchdr's own warnings aren't ours to fix.)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 add_subdirectory(deps/libchdr EXCLUDE_FROM_ALL)
 target_link_libraries(armgen chdr-static m)
+# Ogg Vorbis, FLAC and MP3 tracks of cue sheets (public domain / MIT decoders, warnings theirs).
+add_library(armgen_audio STATIC deps/audio/decoders.c)
+target_compile_options(armgen_audio PRIVATE -w)
+target_link_libraries(armgen armgen_audio)
 target_link_libraries(armgen m)
 
 # genrun, the headless runner the checks against ares use.
@@ -25,9 +29,9 @@ target_link_libraries(genrun armgen)
 add_executable(z80fuzz tests/z80fuzz.c)
 add_executable(m68kfuzz tests/m68kfuzz.c)
 add_executable(sh2fuzz tests/sh2fuzz.c)
-add_executable(ymfuzz tests/ymfuzz.c src/ym2413.c)
+add_executable(ymfuzz tests/ymfuzz.c src/ym2413.c src/sound.c)
 target_link_libraries(ymfuzz m)
-add_executable(opnfuzz tests/opnfuzz.c src/ym2612.c)
+add_executable(opnfuzz tests/opnfuzz.c src/ym2612.c src/sound.c)
 target_link_libraries(opnfuzz m)
 
 # The libretro core, with the Armulators pieces it uses (libretro.h, core options, soft patches) copied
