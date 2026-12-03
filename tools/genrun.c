@@ -225,6 +225,8 @@ static int megaDrive(const char* path, uint64_t count, bool cd, bool m32) {
 			fclose(svp);
 		}
 	}
+	// TMSS=1: a console with the TMSS, which starts in the boot ROM (TMSSROM).
+	mdSetTmss(getenv("TMSS") != NULL);
 	// TMSSROM=file: the boot ROM of later consoles (ares gives a Mega CD one).
 	if (getenv("TMSSROM")) {
 		FILE* tmss = fopen(getenv("TMSSROM"), "rb");

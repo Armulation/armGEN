@@ -9,7 +9,7 @@
 // RAWFRAME (one frame's canvas), REGION (NTSC-U, NTSC-J or PAL instead of the game's first choice), PAD (6:
 // six-button pads; mouse: a Mega Mouse in the first port; on a Master System paddle, sportspad, phaser,
 // mdpad, md6 or mouse there), BIOSROM (a Master System's or Game Gear's BIOS),
-// TAPE and TYPE=load (an SC-3000 tape, and LOAD typed),
+// TAPE and TYPE=load (an SC-3000 tape, and LOAD typed), TMSS=1 (a Mega Drive with the TMSS, TMSSROM its ROM),
 // NOHASH=1 (no hashes made, for timing)
 #include <ares/ares.hpp>
 #include <mia/mia.hpp>
@@ -29,6 +29,7 @@ auto load(Node::System&, string) -> bool;
 }
 namespace ares::MegaDrive {
 auto load(Node::System&, string) -> bool;
+auto option(string name, string value) -> bool;
 }
 
 // The frame the controls are those of: moved on at the CPU's next instruction after a frame ends
@@ -300,6 +301,11 @@ auto nall::main(Arguments arguments) -> void {
   } else if(sg) {
     if(!ares::SG1000::load(root, {sc ? "[Sega] SC-3000 (" : "[Sega] SG-1000 (", region, ")"})) std::exit(1);
   } else if(md) {
+    //TMSS=1: a console with the TMSS, starting in the boot ROM from TMSSROM
+    if(std::getenv("TMSS")) {
+      ares::MegaDrive::option("TMSS", "true");
+      if(auto path = std::getenv("TMSSROM")) runner.system->append("tmss.rom", file::read(path));
+    }
     if(!ares::MegaDrive::load(root, {"[Sega] Mega Drive (", region, ")"})) std::exit(1);
   } else {
     //BIOSROM=file: the console's BIOS

@@ -366,6 +366,9 @@ u8* mdSaveMemory(size_t* size);
 u8* mdBackupRam(size_t* size);
 // A copy of the TMSS boot ROM (2 KiB) for games loaded from now on. NULL: none (it reads as all ones).
 void mdSetTmssRom(const u8* rom);
+// Whether the console is one with the TMSS (it starts in the boot ROM, which shows the licence and
+// unlocks the VDP), for games loaded from now on.
+void mdSetTmss(bool on);
 // A Mega CD with its BIOS (128 KiB) and the disc in it, which is closed when another game is loaded.
 // A 32X game, with the 32X's three ROMs: the 68000's vectors (256 bytes) and the two SH-2s' (2048, 1024).
 bool mdLoad32x(const u8* rom, size_t size, const char* name, const u8* vectors, const u8* master, const u8* slave, int region);

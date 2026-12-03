@@ -22,6 +22,12 @@ struct Md md;
 static u8 tmssRomBytes[2048];
 static bool tmssRom;
 
+static bool tmss;
+
+void mdSetTmss(bool on) {
+	tmss = on;
+}
+
 void mdSetTmssRom(const u8* rom) {
 	tmssRom = rom != NULL;
 	if (rom) {
@@ -781,10 +787,10 @@ void mdPower(bool reset) {
 	if (!reset) {
 		memset(md.cpu.ram, 0xff, sizeof(md.cpu.ram));
 	}
-	md.cpu.io.version = 0;
-	md.cpu.io.romEnable = 1;
-	md.cpu.io.vdpEnable[0] = 1;
-	md.cpu.io.vdpEnable[1] = 1;
+	md.cpu.io.version = tmss;
+	md.cpu.io.romEnable = !tmss;
+	md.cpu.io.vdpEnable[0] = !tmss;
+	md.cpu.io.vdpEnable[1] = !tmss;
 	memset(&md.cpu.refresh, 0, sizeof(md.cpu.refresh));
 	memset(&md.cpu.state, 0, sizeof(md.cpu.state));
 	mdCpuRaise(MD_IRQ_RESET);
