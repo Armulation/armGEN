@@ -22,7 +22,8 @@ one() {
 	r=same
 	[ -s "$w/a.f" ] && [ "$(wc -l < "$w/a.f")" = "$frames" ] || r="NO REFERENCE"
 	if [ "$r" = same ]; then
-		[ "$(head -1 "$w/a.out")" = "$(head -1 "$w/m.out")" ] || r="GAME $(head -1 "$w/a.out") / $(head -1 "$w/m.out")"
+		# ares names its Korea board without bank switching Korea_NB but runs it as Korea (cartridge.cpp).
+		[ "$(head -1 "$w/a.out" | sed 's/^board=Korea_NB /board=Korea /')" = "$(head -1 "$w/m.out")" ] || r="GAME $(head -1 "$w/a.out") / $(head -1 "$w/m.out")"
 		cmp -s "$w/a.f" "$w/m.f" || r="PICTURE from frame $(diff "$w/a.f" "$w/m.f" | sed -n 2p | cut -d' ' -f2)"
 		for chip in PSG YM2413 YM2612 PCM CD-DA PWM; do
 			[ -e "$w/a.$chip" ] || [ -e "$w/m.$chip" ] || continue

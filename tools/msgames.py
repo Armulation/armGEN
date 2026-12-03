@@ -11,7 +11,7 @@ BOARDS = {'Sega': 'SEGA', 'Codemasters': 'CODEMASTERS', 'Korea': 'KOREA', 'Korea
 lines = ['// Made by tools/msgames.py from mia (mia/medium/master-system.cpp, game-gear.cpp); edit that, not this.',
          '// { SHA-256, regions (0: the usual), board (0: the usual), save RAM in bytes (-1: the usual), paddle, sports pad, Master System mode }', '']
 for name, table in (('master-system', 'masterSystemGames'), ('game-gear', 'gameGearGames')):
-	source = open('%s/mia/medium/%s.cpp' % (ares, name)).read()
+	source = re.sub(r'/\*.*?\*/', '', open('%s/mia/medium/%s.cpp' % (ares, name)).read(), flags=re.S)
 	lines.append('static const struct KnownGame %s[] = {' % table)
 	count = 0
 	for m in re.finditer(r'((?:^  //[^\n]*\n)*)^  if\(hash == "([0-9a-f]{64})"\) \{\n(.*?)^  \}', source, re.S | re.M):
