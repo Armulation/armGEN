@@ -169,6 +169,9 @@ struct Ms {
 	// Without it the phaser sees no light, as ares's does.
 	i16 gunX[2], gunY[2];
 	u8 gunOn[2], gunLatched[2];
+	// The 3-D glasses' shutters as last set ($fff8-$fffb, bit 0: which eye is open), with bit 7 once a
+	// game has set them. For the frontend; nothing else reads it.
+	u8 glasses;
 	// The devices in the ports (MS_DEVICE_*) and what each keeps.
 	struct {
 		u8 type;

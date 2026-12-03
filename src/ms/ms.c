@@ -357,6 +357,9 @@ static void cpuWrite(u16 address, u8 data) {
 	if (address >= 0xc000 && ms.bus.ramEnable) {
 		ms.ram[address & 0x1fff] = data;
 	}
+	if (address >= 0xfff8 && address <= 0xfffb) {
+		ms.glasses = (u8) (0x80 | (data & 1));
+	}
 	if (!deviceGameGear()) {
 		if (ms.bus.biosEnable) {
 			biosWrite(address, data);

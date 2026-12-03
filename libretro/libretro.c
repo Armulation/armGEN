@@ -138,6 +138,10 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 	{ "armgen_replay_switch", "Action Replay Switch", NULL,
 		"The Action Replay's switch: the codes entered in its menu are in the game while it is On.",
 		NULL, "system", { { "On", NULL }, { "Off", NULL }, { NULL, NULL } }, "On" },
+	{ "armgen_cd_ram_cart", "Mega CD RAM Cartridge", NULL,
+		"A backup RAM cartridge (512 KiB) in the slot when a disc is played alone, kept in scd_cart.brm in "
+		"the save folder for every game, as the one cartridge is. Changing it restarts the game.",
+		NULL, "system", { { "Off", NULL }, { "On", NULL }, { NULL, NULL } }, "Off" },
 	{ "armgen_cd_bram", "Mega CD Backup RAM", NULL,
 		"The Mega CD's own save memory kept for each game, or one for each BIOS region shared by every "
 		"game (scd_U.brm, scd_E.brm or scd_J.brm in the save folder), as the console has it. Changing it "
@@ -157,6 +161,10 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 	{ "armgen_aspect", "Aspect Ratio", NULL,
 		"The console's own pixel shape, 4:3 as a TV showed it, or square pixels.",
 		NULL, "video", { { "Pixel shape", "Console pixels" }, { "4:3", NULL }, { "1:1", "Square pixels" }, { NULL, NULL } }, "Pixel shape" },
+	{ "armgen_3d", "3-D Glasses", NULL,
+		"A 3-D Master System game's frames for one eye only, the other's left out (they come in turn, and "
+		"flicker without the glasses), or all of them.",
+		NULL, "video", { { "One eye", NULL }, { "Other eye", NULL }, { "Both eyes", NULL }, { NULL, NULL } }, "One eye" },
 	{ "armgen_lcd_ghosting", "LCD Ghosting", NULL,
 		"Each frame blended with the one before, as the Game Gear's and Nomad's slow screens showed them.",
 		NULL, "video", { { "Off", NULL }, { "On", NULL }, { NULL, NULL } }, "Off" },
@@ -242,6 +250,7 @@ static u8 psgGains[4], fmGains[6], opllGains[9];
 static bool sixButtons = true;
 static bool vgmWanted, replaySwitch = true;
 static int gunOffsetX, gunOffsetY;
+static int eyeShown;  // the 3-D glasses' eye whose frames are shown (bit 0 of the shutters), or -1: both
 
 static int percent(const char* key) {
 	return optionChoice(environment, key, percents, sizeof(percents) / sizeof(percents[0]), 100);
@@ -273,6 +282,7 @@ static void readOptions(void) {
 	sixButtons = !optionIs(environment, "armgen_pad", "3-Button");
 	vgmWanted = optionIs(environment, "armgen_vgm", "On");
 	replaySwitch = !optionIs(environment, "armgen_replay_switch", "Off");
+	eyeShown = optionIs(environment, "armgen_3d", "Both eyes") ? -1 : optionIs(environment, "armgen_3d", "Other eye") ? 1 : 0;
 	const char* offset = optionValue(environment, "armgen_gun_offset_x");
 	gunOffsetX = offset ? atoi(offset) : 0;
 	offset = optionValue(environment, "armgen_gun_offset_y");
@@ -1625,6 +1635,7 @@ static bool loadMd(void) {
 		region = MD_PAL;
 	}
 	systemKind = SYSTEM_MD;
+	mdSetRamCart(optionIs(environment, "armgen_cd_ram_cart", "On"));
 	plugged[0] = deviceFor(0), plugged[1] = deviceFor(1);
 	mdSetPads(plugged[0], plugged[1]);
 	size_t size = 0;
@@ -1792,6 +1803,32 @@ static bool loadSg(void) {
 // unloading, instead of the frontend keeping it for each game.
 static bool sharedBram;
 
+// The RAM cartridge's file, read at loading and written at unloading.
+static void ramCartFile(bool load) {
+	const char* folder = NULL;
+	size_t size = 0;
+	u8* memory = mdRamCart(&size);
+	if (!memory || !environment(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &folder) || !folder) {
+		return;
+	}
+	char path[4096];
+	snprintf(path, sizeof(path), "%s/scd_cart.brm", folder);
+	FILE* file = fopen(path, load ? "rb" : "wb");
+	if (!file) {
+		return;
+	}
+	if (load) {
+		u8* read = malloc(size);
+		if (fread(read, 1, size, file) == size) {
+			memcpy(memory, read, size);
+		}
+		free(read);
+	} else {
+		fwrite(memory, 1, size, file);
+	}
+	fclose(file);
+}
+
 static void biosBram(bool load) {
 	const char* folder = NULL;
 	size_t size = 0;
@@ -1895,6 +1932,7 @@ bool retro_load_game(const struct retro_game_info* info) {
 	if (systemKind == SYSTEM_MCD && optionIs(environment, "armgen_cd_bram", "Per BIOS")) {
 		biosBram(true);
 	}
+	ramCartFile(true);
 	applyGains();
 	giveMemoryMaps();
 	loaded = true;
@@ -1912,6 +1950,9 @@ void retro_unload_game(void) {
 	patchCount = cheatCount = 0;
 	if (sharedBram) {
 		biosBram(false);
+	}
+	if (systemKind == SYSTEM_MCD) {
+		ramCartFile(false);
 	}
 	if (systemKind == SYSTEM_MCD) {
 		closeDiscs();
@@ -1955,6 +1996,8 @@ void retro_run(void) {
 			vgmStop();
 		}
 	}
+	// a 3-D game's frame is for the eye its shutters were open for as it began
+	bool otherEye = systemKind == SYSTEM_MS && eyeShown >= 0 && (ms.glasses & 0x80) && (ms.glasses & 1) != eyeShown;
 	if (systemKind == SYSTEM_MS || systemKind == SYSTEM_GG) {
 		msRunFrame();
 	} else if (systemKind == SYSTEM_SG || systemKind == SYSTEM_SC) {
@@ -1964,6 +2007,12 @@ void retro_run(void) {
 	}
 	if (vgm) {
 		vgmFrameStart += 44100.0 / framesPerSecond;
+	}
+	static struct Shown lastShown;
+	if (otherEye && lastShown.pixels) {
+		videoRefresh(lastShown.pixels, lastShown.width, lastShown.height, lastShown.pitch);
+		soundFrame();
+		return;
 	}
 	struct Shown shown = drawPicture();
 	if (lcdGhosting) {
@@ -1978,6 +2027,7 @@ void retro_run(void) {
 	}
 	giveGeometry(shown.width, shown.height, ratio);
 	videoRefresh(shown.pixels, shown.width, shown.height, shown.pitch);
+	lastShown = shown;
 	soundFrame();
 }
 
