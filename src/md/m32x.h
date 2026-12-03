@@ -8,8 +8,6 @@
 
 #include "../sh2.h"
 
-#include <setjmp.h>
-
 // Sega 32X: two SH-2s, a frame buffer drawn over the Mega Drive's picture, and two channels of
 // pulse-width sound (ares/md/m32x).
 
@@ -39,7 +37,7 @@ struct M32xCpu {
 	u32 stage;               // where the event under way stopped (0: not started)
 	struct Thread* waiting;  // the part it stopped to let catch up
 	u64 log[M32X_LOG];       // what its finished events saw
-	jmp_buf yield;
+	Yield yield;
 };
 
 struct M32xFifo {

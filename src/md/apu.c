@@ -12,7 +12,7 @@
 //
 // In ares it is a thread that hands over to the 68000 whenever its clock passes the 68000's, which can
 // be anywhere in an instruction, and carries on from there later. Here it is run from the 68000's side
-// and has to return instead. So an instruction that must stop is abandoned (a longjmp), and run again
+// and has to return instead. So an instruction that must stop is abandoned (a jump out), and run again
 // from its start the next time: the Z80's registers are put back as they were, the things it had
 // already done to the bus are skipped (reads give what they gave before, writes and clocks do
 // nothing), and the one it stopped in goes on from where it stopped. Everything outside the Z80
@@ -26,7 +26,7 @@
 	md.apuThread.clock += md.apuThread.scalar * (clocks); \
 	if (md.cpuThread.clock < md.apuThread.clock) { \
 		APU.stage = (id); \
-		longjmp(APU.yield, 1); \
+		YIELD_JUMP(APU.yield); \
 	} \
 	/* fall through */ \
 case (id): \
@@ -271,24 +271,28 @@ static void apuMain(void) {
 }
 
 // Until the Z80 is ahead of the 68000.
+static NOINLINE void apuLoop(void) {
+	while (true) {
+		if (md.apu.running) {
+			md.apu.z80 = md.apu.start;
+		} else {
+			md.apu.start = md.apu.z80;
+			md.apu.running = true;
+			md.apu.done = 0;
+			md.apu.stage = 0;
+			md.apu.logged = 0;
+		}
+		md.apu.at = 0;
+		md.apu.logAt = 0;
+		apuMain();
+		md.apu.running = false;
+	}
+}
+
 void mdApuRun(void) {
 	md.active = MD_ACTIVE_APU;
-	if (!setjmp(md.apu.yield)) {
-		while (true) {
-			if (md.apu.running) {
-				md.apu.z80 = md.apu.start;
-			} else {
-				md.apu.start = md.apu.z80;
-				md.apu.running = true;
-				md.apu.done = 0;
-				md.apu.stage = 0;
-				md.apu.logged = 0;
-			}
-			md.apu.at = 0;
-			md.apu.logAt = 0;
-			apuMain();
-			md.apu.running = false;
-		}
+	if (!YIELD_SET(md.apu.yield)) {
+		apuLoop();
 	}
 	md.active = MD_ACTIVE_CPU;
 }

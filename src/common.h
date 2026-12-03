@@ -32,6 +32,22 @@ struct Thread {
 
 #define THREAD_SECOND ((u64) -1 >> 1)
 
+// A part that is left partway through by a jump out (the Z80, the Mega CD's 68000, the 32X's SH-2s), with
+// the compilers' own jump where they have one: it keeps no signal mask and unwinds nothing. Its jump must
+// come from a function other than the one that set it.
+#if defined(__GNUC__) || defined(__clang__)
+typedef void* Yield[5];
+#define YIELD_SET(point) __builtin_setjmp(point)
+#define YIELD_JUMP(point) __builtin_longjmp(point, 1)
+#define NOINLINE __attribute__((noinline))
+#else
+#include <setjmp.h>
+typedef jmp_buf Yield;
+#define YIELD_SET(point) setjmp(point)
+#define YIELD_JUMP(point) longjmp(point, 1)
+#define NOINLINE
+#endif
+
 static inline void threadFrequency(struct Thread* t, double frequency) {
 	t->scalar = THREAD_SECOND / (u64) (frequency + 0.5);
 }

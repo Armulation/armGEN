@@ -14,8 +14,6 @@
 #include "../ym2612.h"
 #include "../z80.h"
 
-#include <setjmp.h>
-
 // Sega Mega Drive, ares's (ares/md). The 68000 drives: the Z80, the two sound chips and the VDP each
 // keep a clock and are run when the 68000's passes theirs, until they are ahead again, which is the
 // order ares's threads run in. The VDP stops between its slots and the Z80 anywhere in an instruction
@@ -314,7 +312,7 @@ struct Md {
 		u32 stage;           // where the event under way stopped (0: not started)
 		u32 logged, logAt;
 		u8 log[64];
-		jmp_buf yield;
+		Yield yield;
 	} apu;
 
 	struct {

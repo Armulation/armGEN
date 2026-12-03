@@ -15,7 +15,7 @@
 //
 // In ares the two SH-2s are threads that hand over to each other every ten clocks or more and to the
 // 68000 every fifty or more, wherever in an instruction that falls. Here the 68000 runs the show
-// (m32xSync), and an SH-2 that has to hand over leaves by longjmp. When it is next run, the unit it was
+// (m32xSync), and an SH-2 that has to hand over jumps out. When it is next run, the unit it was
 // in (an instruction with what follows it, or an interrupt) starts again with the registers it began
 // with: what it already did to the world isn't done again, what it already saw of the world is read back
 // from a log, and the clock step it stopped in carries on from where it stopped. So everything outside
@@ -311,7 +311,7 @@ static int stepTry(struct M32xCpu* c, u32 clocks) {
 
 static void stepNow(struct M32xCpu* c, u32 clocks) {
 	if (stepTry(c, clocks)) {
-		longjmp(c->yield, 1);
+		YIELD_JUMP(c->yield);
 	}
 }
 
@@ -959,7 +959,7 @@ static int leanRun(struct M32xCpu* c) {
 				if (c->nested) {
 					return r;
 				}
-				longjmp(c->yield, 1);
+				YIELD_JUMP(c->yield);
 			}
 			c->leanStep = false;
 			c->running = false;
@@ -968,8 +968,8 @@ static int leanRun(struct M32xCpu* c) {
 	}
 }
 
-// Units for ever: it leaves by longjmp, and comes back to the unit it left.
-static void run(struct M32xCpu* c) {
+// Units for ever: it leaves by a jump out, and comes back to the unit it left.
+static NOINLINE void run(struct M32xCpu* c) {
 	while (true) {
 		if (c->running && c->leanStep) {
 			// Back to a lean unit's clock: the rest of it is lean too, unless what it looks at after the
@@ -1023,7 +1023,7 @@ static void resume(struct M32xCpu* volatile c) {
 			}
 		}
 		c->waiting = NULL;
-		if (!setjmp(c->yield)) {
+		if (!YIELD_SET(c->yield)) {
 			run(c);
 		}
 	}

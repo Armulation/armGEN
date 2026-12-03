@@ -124,8 +124,6 @@ struct McdCdd {
 	u16 subcode[64];
 };
 
-#include <setjmp.h>
-
 struct Mcd {
 	struct M68000 m68k;
 	struct Thread thread;
@@ -138,7 +136,7 @@ struct Mcd {
 	u32 logged, logAt;
 	u16 log[128];
 	u8 choice;        // what this run of the processor is: see mcdcpu.c
-	jmp_buf yield;
+	Yield yield;
 
 	u16 bios[65536];
 	u16 pram[262144];  // program RAM

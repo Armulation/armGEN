@@ -436,7 +436,7 @@ static inline void finish(void) {
 #define YIELD(id) \
 	if (md.cpuThread.clock < mcd.thread.clock) { \
 		mcd.stage = (id); \
-		longjmp(mcd.yield, 1); \
+		YIELD_JUMP(mcd.yield); \
 	} \
 	/* fall through */ \
 case (id):
@@ -537,40 +537,44 @@ static u8 choose(void) {
 	return 8;
 }
 
-void mcdRun(void) {
-	if (!setjmp(mcd.yield)) {
-		while (true) {
-			if (mcd.running) {
-				m68k = mcd.start;
-			} else {
-				if (mcd.trace) {
-					mcd.trace(m68k.r.pc, m68k.r.d[0] ^ m68k.r.a[7] ^ (u32) m68k.r.irc << 16 ^ (u32) mcd.io.halt << 8);
-				}
-				mcd.choice = choose();
-				mcd.start = m68k;
-				mcd.running = true;
-				mcd.done = 0;
-				mcd.stage = 0;
-				mcd.logged = 0;
+static NOINLINE void mcdLoop(void) {
+	while (true) {
+		if (mcd.running) {
+			m68k = mcd.start;
+		} else {
+			if (mcd.trace) {
+				mcd.trace(m68k.r.pc, m68k.r.d[0] ^ m68k.r.a[7] ^ (u32) m68k.r.irc << 16 ^ (u32) mcd.io.halt << 8);
 			}
-			mcd.at = 0;
-			mcd.logAt = 0;
-			if (mcd.choice == 0) {
-				eventWait(16);
-			} else if (mcd.choice <= 6) {
-				m68kInterrupt(Vector_Level1 + mcd.choice - 1u, mcd.choice);
-			} else if (mcd.choice == 7) {
-				u32 high = eventRead(1, 1, 0, 0);
-				m68k.r.a[7] = high << 16 | eventRead(1, 1, 2, 0);
-				high = eventRead(1, 1, 4, 0);
-				m68k.r.pc = high << 16 | eventRead(1, 1, 6, 0);
-				m_prefetch();
-				m_prefetch();
-			} else {
-				m68kInstruction();
-			}
-			mcd.running = false;
+			mcd.choice = choose();
+			mcd.start = m68k;
+			mcd.running = true;
+			mcd.done = 0;
+			mcd.stage = 0;
+			mcd.logged = 0;
 		}
+		mcd.at = 0;
+		mcd.logAt = 0;
+		if (mcd.choice == 0) {
+			eventWait(16);
+		} else if (mcd.choice <= 6) {
+			m68kInterrupt(Vector_Level1 + mcd.choice - 1u, mcd.choice);
+		} else if (mcd.choice == 7) {
+			u32 high = eventRead(1, 1, 0, 0);
+			m68k.r.a[7] = high << 16 | eventRead(1, 1, 2, 0);
+			high = eventRead(1, 1, 4, 0);
+			m68k.r.pc = high << 16 | eventRead(1, 1, 6, 0);
+			m_prefetch();
+			m_prefetch();
+		} else {
+			m68kInstruction();
+		}
+		mcd.running = false;
+	}
+}
+
+void mcdRun(void) {
+	if (!YIELD_SET(mcd.yield)) {
+		mcdLoop();
 	}
 }
 
