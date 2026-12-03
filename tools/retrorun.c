@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 // retrorun <core.so> <game> <frames> [--ppm-every n prefix] [--ppm-range a b prefix] [--wav file]
+//          [--state-check a b]
 //          [--input file] [--system dir]
 //          [--option key=value]... [--cheat code]...
 //          [--device port id]...
@@ -99,6 +100,8 @@ static void video(const void* data, unsigned w, unsigned h, size_t pitch) {
 }
 
 static FILE* wav;  // --wav: the sound as raw 16-bit stereo
+static uint64_t wavHash = 14695981039346656037ull;  // and a hash of it
+static long stateFrom = -1, stateTo;
 
 static void audioSample(int16_t l, int16_t r) {
 	int16_t pair[2] = {l, r};
@@ -108,6 +111,9 @@ static void audioSample(int16_t l, int16_t r) {
 }
 
 static size_t audioBatch(const int16_t* data, size_t frames) {
+	for (size_t i = 0; i < frames * 2; i++) {
+		wavHash = (wavHash ^ (uint16_t) data[i]) * 1099511628211ull;
+	}
 	if (wav) {
 		fwrite(data, sizeof(int16_t) * 2, frames, wav);
 	}
@@ -150,6 +156,9 @@ int main(int argc, char** argv) {
 			prefix = argv[++i];
 		} else if (!strcmp(argv[i], "--input") && i + 1 < argc) {
 			inputPath = argv[++i];
+		} else if (!strcmp(argv[i], "--state-check") && i + 2 < argc) {
+			stateFrom = atol(argv[++i]);
+			stateTo = atol(argv[++i]);
 		} else if (!strcmp(argv[i], "--wav") && i + 1 < argc) {
 			wav = fopen(argv[++i], "wb");
 		} else if (!strcmp(argv[i], "--system") && i + 1 < argc) {
@@ -242,6 +251,55 @@ int main(int argc, char** argv) {
 			}
 		}
 		fclose(f);
+	}
+	if (stateFrom >= 0) {
+		// --state-check a b: a state saved after frame a, frames a+1 to b played, the state loaded, and the
+		// same frames played again: their pictures and sound must come out the same.
+		SYMBOL(retro_serialize_size)
+		SYMBOL(retro_serialize)
+		SYMBOL(retro_unserialize)
+		uint64_t hashes[2] = {14695981039346656037ull, 14695981039346656037ull}, sounds[2] = {0, 0};
+		void* state = NULL;
+		uint32_t padsAt[4];
+		for (int pass = 0; pass < 2; pass++) {
+			for (long n = pass ? stateFrom : 0; n < stateTo; n++) {
+				for (int i = 0; i < eventCount; i++) {
+					if (events[i].frame == n && events[i].port >= 0 && events[i].port < 4) {
+						pads[events[i].port] = events[i].bits;
+					}
+				}
+				p_retro_run();
+				if (n + 1 == stateFrom && !pass) {
+					size_t size = p_retro_serialize_size();
+					state = malloc(size);
+					if (!p_retro_serialize(state, size)) {
+						printf("serialize failed\n");
+						return 1;
+					}
+					memcpy(padsAt, pads, sizeof(padsAt));
+					wavHash = 14695981039346656037ull;
+				}
+				if (n + 1 > stateFrom) {
+					for (unsigned i = 0; frame && i < width * height; i++) {
+						hashes[pass] = (hashes[pass] ^ frame[i]) * 1099511628211ull;
+					}
+				}
+			}
+			if (!pass) {
+				sounds[0] = wavHash;
+				if (!p_retro_unserialize(state, p_retro_serialize_size())) {
+					printf("unserialize failed\n");
+					return 1;
+				}
+				memcpy(pads, padsAt, sizeof(padsAt));
+				wavHash = 14695981039346656037ull;
+			} else {
+				sounds[1] = wavHash;
+			}
+		}
+		printf("state check: pictures %s, sound %s\n", hashes[0] == hashes[1] ? "same" : "DIFFERENT", sounds[0] == sounds[1] ? "same" : "DIFFERENT");
+		fflush(stdout);
+		_exit(0);
 	}
 	for (long n = 0; n < frames; n++) {
 		for (int i = 0; i < eventCount; i++) {

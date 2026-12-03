@@ -857,27 +857,50 @@ void retro_reset(void) {
 	}
 }
 
-// Save states: the system's own, after a header giving its length, padded to the size the frontend was
-// told (a state can be a little longer for the rows of a picture drawn on since the frame began).
+// Save states: the system's own, after a header giving its length, then what the sound mixing carries
+// from one frame to the next; padded to the size the frontend was told (a state can be a little longer
+// for the rows of a picture drawn on since the frame began).
 
-enum { STATE_SLACK = 32 * 1495 * 4 };
+enum { STATE_SLACK = 32 * 1495 * 4, MIXER = sizeof(double) + STREAMS * 2 * sizeof(float) };
+
+static void mixerSave(u8* at) {
+	memcpy(at, &rateShare, sizeof(rateShare));
+	at += sizeof(rateShare);
+	for (int n = 0; n < STREAMS; ++n) {
+		memcpy(at, &streams[n].lastLeft, sizeof(float));
+		memcpy(at + sizeof(float), &streams[n].lastRight, sizeof(float));
+		at += 2 * sizeof(float);
+	}
+}
+
+static void mixerLoad(const u8* at) {
+	memcpy(&rateShare, at, sizeof(rateShare));
+	at += sizeof(rateShare);
+	for (int n = 0; n < STREAMS; ++n) {
+		memcpy(&streams[n].lastLeft, at, sizeof(float));
+		memcpy(&streams[n].lastRight, at + sizeof(float), sizeof(float));
+		streams[n].count = 0;
+		at += 2 * sizeof(float);
+	}
+}
 
 static size_t stateSize(void) {
 	return systemKind == SYSTEM_MS || systemKind == SYSTEM_GG ? msStateSize() : systemKind == SYSTEM_SG || systemKind == SYSTEM_SC ? sgStateSize() : mdStateSize();
 }
 
 size_t retro_serialize_size(void) {
-	return loaded ? stateSize() + 8 + STATE_SLACK : 0;
+	return loaded ? stateSize() + 8 + MIXER + STATE_SLACK : 0;
 }
 
 bool retro_serialize(void* data, size_t size) {
 	size_t need = stateSize();
-	if (!loaded || need + 8 > size) {
+	if (!loaded || need + 8 + MIXER > size) {
 		return false;
 	}
 	u8* at = data;
 	u64 length = need;
 	memcpy(at, &length, 8);
+	mixerSave(at + 8 + need);
 	if (systemKind == SYSTEM_MS || systemKind == SYSTEM_GG) {
 		msStateSave(at + 8);
 	} else if (systemKind == SYSTEM_SG || systemKind == SYSTEM_SC) {
@@ -885,7 +908,7 @@ bool retro_serialize(void* data, size_t size) {
 	} else {
 		mdStateSave(at + 8);
 	}
-	memset(at + 8 + need, 0, size - 8 - need);
+	memset(at + 8 + need + MIXER, 0, size - 8 - need - MIXER);
 	return true;
 }
 
@@ -895,10 +918,11 @@ bool retro_unserialize(const void* data, size_t size) {
 		return false;
 	}
 	memcpy(&length, data, 8);
-	if (length > size - 8) {
+	if (length + MIXER > size - 8) {
 		return false;
 	}
 	const u8* state = (const u8*) data + 8;
+	mixerLoad(state + length);
 	if (systemKind == SYSTEM_MS || systemKind == SYSTEM_GG) {
 		return msStateLoad(state, (size_t) length);
 	}
