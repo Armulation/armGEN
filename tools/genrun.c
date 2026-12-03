@@ -215,9 +215,10 @@ static int megaDrive(const char* path, uint64_t count, bool cd, bool m32) {
 			fclose(tmss);
 		}
 	}
-	// PAD=6: six-button pads.
+	// PAD=6: six-button pads. PAD=mouse: a Mega Mouse in the first port.
 	bool const six = getenv("PAD") && !strcmp(getenv("PAD"), "6");
-	mdSetPads(six ? MD_PAD_FIGHTING : MD_PAD_CONTROL, six ? MD_PAD_FIGHTING : MD_PAD_CONTROL);
+	bool const mouse = getenv("PAD") && !strcmp(getenv("PAD"), "mouse");
+	mdSetPads(mouse ? MD_PAD_MOUSE : six ? MD_PAD_FIGHTING : MD_PAD_CONTROL, six ? MD_PAD_FIGHTING : MD_PAD_CONTROL);
 	pcLog = getenv("PCLOG") ? fopen(getenv("PCLOG"), "w") : NULL;
 	pcTrace = getenv("PCTRACE") ? fopen(getenv("PCTRACE"), "w") : NULL;
 	if (pcLog || pcTrace) {
@@ -326,6 +327,13 @@ static int megaDrive(const char* path, uint64_t count, bool cd, bool m32) {
 			md.pads[0] = (phase >= 60 && phase < 66 ? MD_START : 0) | (phase >= 120 && phase < 126 ? MD_A : 0) | (phase >= 150 && phase < 170 ? MD_RIGHT : 0) |
 			             (phase >= 180 && phase < 186 ? MD_B | MD_C : 0) | (phase >= 200 && phase < 220 ? MD_DOWN : 0) |
 			             (phase >= 100 && phase < 106 ? MD_X | MD_Z : 0) | (phase >= 225 && phase < 231 ? MD_Y | MD_MODE : 0);
+			if (md.ports[0].device == MD_PAD_MOUSE) {
+				// The mouse: Start, then a press of each button, moving right, down, left and up in turn.
+				md.pads[0] = (phase >= 60 && phase < 66 ? MD_MOUSE_START : 0) | (phase >= 120 && phase < 126 ? MD_MOUSE_LEFT : 0) |
+				             (phase >= 180 && phase < 186 ? MD_MOUSE_RIGHT : 0) | (phase >= 100 && phase < 106 ? MD_MOUSE_MIDDLE : 0);
+				md.mouseX[0] = phase >= 130 && phase < 160 ? 6 : phase >= 190 && phase < 220 ? -6 : 0;
+				md.mouseY[0] = phase >= 160 && phase < 190 ? 4 : phase >= 220 && phase < 240 ? -9 : 0;
+			}
 		}
 		pcTracing = (pcTrace || subTrace) && getenv("PCFRAME") && frame + 1 == strtoull(getenv("PCFRAME"), NULL, 10);
 		mdRunFrame();

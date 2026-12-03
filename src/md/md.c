@@ -48,16 +48,60 @@ static void opn2Run(void) {
 	}
 }
 
-// A six-button pad's timer: a microsecond at a time.
+// A six-button pad's timer: a microsecond at a time. The mouse's: half a microsecond, after which it moves
+// on to the next nibble (10 us after the game's clock) and answers it (14 us).
 static void padRun(int n) {
+	struct MdPort* port = &md.ports[n];
 	do {
-		if (md.ports[n].timeout) {
-			if (!--md.ports[n].timeout) {
-				md.ports[n].counter = 0;
+		if (port->device == MD_PAD_MOUSE) {
+			if (port->timeout) {
+				port->timeout--;
+				if (port->timeout == 20 && ++port->index > 9) {
+					port->index = 1;
+				}
+				if (port->timeout == 0) {
+					port->tl = port->tr;
+				}
+			}
+		} else if (port->timeout) {
+			if (!--port->timeout) {
+				port->counter = 0;
 			}
 		}
 		md.padThread[n].clock += md.padThread[n].scalar;
 	} while (!(md.cpuThread.clock < md.padThread[n].clock));
+}
+
+// The Mega Mouse (ares/md/controller/mega-mouse): with TH high it sends a constant; with TH low, the
+// nibble the game has clocked it to with TR, answering on TL.
+static u8 mouseRead(const struct MdPort* port) {
+	return (u8) ((port->th ? port->status[0] : port->status[port->index]) | port->tl << 4);
+}
+
+static void mouseWrite(struct MdPort* port, unsigned n, u8 data) {
+	if (port->tr == BIT(data, 5) && port->th == BIT(data, 6)) {
+		return;
+	}
+	if (!BIT(data, 6) && port->th) {
+		// TH falling: what it holds and how far it moved, from the second nibble on.
+		port->index = 1;
+		u32 held = md.pads[n];
+		port->status[5] = (u8) ((held & MD_MOUSE_LEFT ? 1 : 0) | (held & MD_MOUSE_RIGHT ? 2 : 0) | (held & MD_MOUSE_MIDDLE ? 4 : 0) | (held & MD_MOUSE_START ? 8 : 0));
+		i32 x = md.mouseX[n], y = -md.mouseY[n];
+		x = (i16) x, y = (i16) y;
+		x = x > 255 ? 255 : x < -255 ? -255 : x;
+		y = y > 255 ? 255 : y < -255 ? -255 : y;
+		port->status[4] = (u8) (BIT(x, 8) | BIT(y, 8) << 1);
+		port->status[6] = (u8) BITS(x, 4, 7);
+		port->status[7] = (u8) BITS(x, 0, 3);
+		port->status[8] = (u8) BITS(y, 4, 7);
+		port->status[9] = (u8) BITS(y, 0, 3);
+	}
+	port->tr = BIT(data, 5);
+	if (port->tr != port->tl) {
+		port->timeout = 28;
+	}
+	port->th = BIT(data, 6);
 }
 
 static inline void cpuStep(u32 clocks) {
@@ -96,7 +140,7 @@ void mdCpuWait(u32 clocks) {
 	if (md.cpu.cyclesUntilFullSync <= 0) {
 		md.cpu.cyclesUntilFullSync = md.cpu.minCyclesBetweenSyncs;
 		for (int n = 0; n < 2; ++n) {
-			if (md.ports[n].device == MD_PAD_FIGHTING && md.padThread[n].clock < md.cpuThread.clock) {
+			if ((md.ports[n].device == MD_PAD_FIGHTING || md.ports[n].device == MD_PAD_MOUSE) && md.padThread[n].clock < md.cpuThread.clock) {
 				padRun(n);
 			}
 		}
@@ -359,7 +403,10 @@ static void padWrite(struct MdPort* port, u8 data) {
 static void portUpdate(unsigned n) {
 	struct MdPort* port = &md.ports[n];
 	u8 inputData = 0x7f, inputMask = 0x7f;
-	if (port->device) {
+	if (port->device == MD_PAD_MOUSE) {
+		inputData = mouseRead(port);
+		inputMask = 0x1f;
+	} else if (port->device) {
 		inputData = padRead(port, md.pads[n]);
 		inputMask = 0x3f;
 	}
@@ -367,13 +414,15 @@ static void portUpdate(unsigned n) {
 	u8 prevLines = port->dataLines;
 	port->dataLines = (u8) ((inputData & inputMask) | (port->dataLines & ~inputMask));
 	port->dataLines = (u8) ((port->dataLatch & outputMask) | (port->dataLines & ~outputMask));
-	if (port->device && prevLines != port->dataLines) {
+	if (port->device == MD_PAD_MOUSE && prevLines != port->dataLines) {
+		mouseWrite(port, n, port->dataLines);
+	} else if (port->device && prevLines != port->dataLines) {
 		padWrite(port, port->dataLines);
 	}
 }
 
 static u8 portReadData(unsigned n) {
-	if (md.ports[n].device) {
+	if (md.ports[n].device == MD_PAD_CONTROL || md.ports[n].device == MD_PAD_FIGHTING) {
 		padPoll(&md.ports[n], md.pads[n]);
 	}
 	portUpdate(n);
@@ -766,8 +815,8 @@ void mdPower(bool reset) {
 		md.threads[md.threadCount++] = md.cart.board == MD_BOARD_SVP ? &md.cartThread : NULL;
 	}
 	for (int n = 0; n < 2; ++n) {
-		if (md.ports[n].device == MD_PAD_FIGHTING) {
-			threadFrequency(&md.padThread[n], 1000000);
+		if (md.ports[n].device == MD_PAD_FIGHTING || md.ports[n].device == MD_PAD_MOUSE) {
+			threadFrequency(&md.padThread[n], md.ports[n].device == MD_PAD_MOUSE ? 2000000 : 1000000);
 			md.threads[md.threadCount++] = &md.padThread[n];
 		}
 	}
@@ -1076,6 +1125,18 @@ static void identifyStorage32x(const u8* rom, size_t size) {
 }
 
 static int padTypes[2] = {MD_PAD_CONTROL, MD_PAD_CONTROL};
+
+// A mouse as it is when it is plugged in: its lines high and the first nibbles it sends.
+static void plugMice(void) {
+	static const u8 status[10] = {0x0, 0xb, 0xf, 0xf};
+	for (int n = 0; n < 2; ++n) {
+		struct MdPort* port = &md.ports[n];
+		port->th = port->tr = port->tl = 1;
+		port->index = 0;
+		port->timeout = 0;
+		memcpy(port->status, status, sizeof(status));
+	}
+}
 static bool loading32x;
 
 
@@ -1142,6 +1203,7 @@ bool mdLoad(const u8* rom, size_t size, const char* name, int region) {
 	md.ports[0].device = (u8) padTypes[0];
 	md.ports[1].device = (u8) padTypes[1];
 	md.ports[0].select = md.ports[1].select = 1;
+	plugMice();
 	mdPower(false);
 	return true;
 }
@@ -1209,6 +1271,7 @@ bool mdLoadCd(const u8* bios, size_t size, struct Disc* disc, int region) {
 	md.ports[0].device = (u8) padTypes[0];
 	md.ports[1].device = (u8) padTypes[1];
 	md.ports[0].select = md.ports[1].select = 1;
+	plugMice();
 	mdPower(false);
 	return true;
 }

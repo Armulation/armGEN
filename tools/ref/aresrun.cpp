@@ -6,7 +6,8 @@
 // tools/genrun.c, for the two to be compared. system: ms or gg.
 // env: FRAMELOG (a line per frame: its number and the picture's hash), AUDIOOUT (prefix: each sound
 // chip's samples as 16-bit, in <prefix>.<chip>), INPUT=1 (buttons pressed on a schedule), RAWOUT and
-// RAWFRAME (one frame's canvas), REGION (NTSC-U, NTSC-J or PAL instead of the game's first choice),
+// RAWFRAME (one frame's canvas), REGION (NTSC-U, NTSC-J or PAL instead of the game's first choice), PAD (6:
+// six-button pads; mouse: a Mega Mouse in the first port),
 // NOHASH=1 (no hashes made, for timing)
 #include <ares/ares.hpp>
 #include <mia/mia.hpp>
@@ -166,7 +167,31 @@ struct Runner : ares::Platform {
     return false;
   }
 
+  //the mouse (PAD=mouse): Start, then a press of each button, moving right, down, left and up in turn
+  auto mouse(ares::Node::Input::Input node) -> void {
+    unsigned phase = aresrunInputFrame % 240;
+    if(auto axis = node->cast<ares::Node::Input::Axis>()) {
+      s16 value = 0;
+      if(!pressing) value = 0;
+      else if(node->name() == "X") value = phase >= 130 && phase < 160 ? 6 : phase >= 190 && phase < 220 ? -6 : 0;
+      else if(node->name() == "Y") value = phase >= 160 && phase < 190 ? 4 : phase >= 220 && phase < 240 ? -9 : 0;
+      axis->setValue(value);
+      return;
+    }
+    if(auto button = node->cast<ares::Node::Input::Button>()) {
+      bool held = false;
+      if(pressing) {
+        if(node->name() == "Start") held = phase >= 60 && phase < 66;
+        if(node->name() == "Left") held = phase >= 120 && phase < 126;
+        if(node->name() == "Right") held = phase >= 180 && phase < 186;
+        if(node->name() == "Middle") held = phase >= 100 && phase < 106;
+      }
+      button->setValue(held);
+    }
+  }
+
   auto input(ares::Node::Input::Input node) -> void override {
+    if(auto peripheral = node->parent().lock(); peripheral && peripheral->name() == "Mega Mouse") return mouse(node);
     auto button = node->cast<ares::Node::Input::Button>();
     if(!button) return;
     //the console's own controls, and the first controller
@@ -242,7 +267,9 @@ auto nall::main(Arguments arguments) -> void {
     tray->connect();
   }
   for(const char* name : {"Controller Port 1", "Controller Port 2"}) {
-    if(auto port = root->find<ares::Node::Port>(name)) { port->allocate(md ? (std::getenv("PAD") && string{std::getenv("PAD")} == "6" ? "Fighting Pad" : "Control Pad") : "Gamepad"); port->connect(); }
+    string pad = std::getenv("PAD") ? std::getenv("PAD") : "";
+    string device = !md ? "Gamepad" : pad == "6" ? "Fighting Pad" : pad == "mouse" && string{name} == "Controller Port 1" ? "Mega Mouse" : "Control Pad";
+    if(auto port = root->find<ares::Node::Port>(name)) { port->allocate(device); port->connect(); }
   }
   //no filters and no resampling: the samples come out as the chips made them
   for(auto& stream : root->find<ares::Node::Audio::Stream>()) {

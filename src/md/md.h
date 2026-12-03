@@ -26,9 +26,11 @@ enum { MD_IRQ_RESET, MD_IRQ_EXTERNAL, MD_IRQ_HBLANK, MD_IRQ_VBLANK };
 enum {
 	MD_UP = 1 << 0, MD_DOWN = 1 << 1, MD_LEFT = 1 << 2, MD_RIGHT = 1 << 3, MD_A = 1 << 4, MD_B = 1 << 5, MD_C = 1 << 6, MD_START = 1 << 7,
 	MD_X = 1 << 8, MD_Y = 1 << 9, MD_Z = 1 << 10, MD_MODE = 1 << 11,
+	// the mouse's buttons
+	MD_MOUSE_LEFT = 1 << 0, MD_MOUSE_RIGHT = 1 << 1, MD_MOUSE_MIDDLE = 1 << 2, MD_MOUSE_START = 1 << 3,
 };
 enum { MD_SCREEN_WIDTH = 1495 };
-enum { MD_PAD_NONE, MD_PAD_CONTROL, MD_PAD_FIGHTING };  // three buttons; six
+enum { MD_PAD_NONE, MD_PAD_CONTROL, MD_PAD_FIGHTING, MD_PAD_MOUSE };  // three buttons; six; the Mega Mouse
 
 struct MdPixel {
 	u8 color, priority, backdrop;
@@ -194,7 +196,10 @@ struct MdPort {
 	u8 select, yHold, upLatch, downLatch, xHold, leftLatch, rightLatch;
 	// The six-button pad's: which read of the sequence it is at, and the microseconds left before it starts over.
 	u8 counter;
-	u32 timeout;
+	u32 timeout;  // the mouse's too: its clocks (2 MHz) left before it answers
+	// The mouse's lines and the nibbles it sends: TH, TR, TL, which nibble, and the ten of them.
+	u8 th, tr, tl, index;
+	u8 status[10];
 };
 
 struct MdCart {
@@ -337,8 +342,10 @@ struct Md {
 	u32** held;
 	u32 heldCount, heldAt, heldCapacity;
 
-	// What each pad holds down (MD_* bits), set by the frontend.
+	// What each pad holds down (MD_* bits), set by the frontend; for a mouse, its buttons (MD_MOUSE_*) and
+	// how far it has moved since the game last read it (right and down are positive).
 	u32 pads[2];
+	i32 mouseX[2], mouseY[2];
 
 	// For the tools: called before each of the 68000's instructions (with its PC and a mix of its state).
 	void (*trace)(u32 pc, u32 extra);
