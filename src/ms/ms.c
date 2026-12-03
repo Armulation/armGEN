@@ -78,9 +78,17 @@ static void opllRun(void) {
 	} while (!(ms.cpuThread.clock < ms.opllThread.clock));
 }
 
+static bool deviceTimed(int type);
+static void deviceRun(int n);
+
 // The CPU's clock moved on, and every other part caught up, in the order ares's scheduler has them.
 static inline void cpuStep(u32 clocks) {
 	ms.cpuThread.clock += ms.cpuThread.scalar * clocks;
+	for (int n = 0; n < 2; ++n) {
+		if (deviceTimed(ms.device[n].type) && ms.deviceThread[n].clock < ms.cpuThread.clock) {
+			deviceRun(n);
+		}
+	}
 	if (ms.vdpThread.clock < ms.cpuThread.clock && ms.cpuThread.clock > ms.vdpHorizon) {
 		msVdpRun();
 	}
@@ -111,10 +119,155 @@ static void dpadUpdate(struct MsDpad* d, bool up, bool down, bool left, bool rig
 
 // A Master System pad as its port reads it: 7 lines, low when pressed.
 static u8 gamepadRead(int n) {
-	u8 held = ms.pad[n];
+	u32 held = ms.pad[n];
 	struct MsDpad* d = &ms.port[n].dpad;
 	dpadUpdate(d, held & MS_UP, held & MS_DOWN, held & MS_LEFT, held & MS_RIGHT);
 	return (u8) ((!d->upLatch) | (!d->downLatch) << 1 | (!d->leftLatch) << 2 | (!d->rightLatch) << 3 | (!(held & MS_1)) << 4 | (!(held & MS_2)) << 5 | 1 << 6);
+}
+
+// The other devices (ares/ms/controller): what each port reads (7 lines, D0-D3, TL, TH, TR), what each
+// hears of the CPU's writes to $3f (bits 0-1: TR's and TH's directions, 2: TR, 3: TH), and the clocks
+// of those that keep time.
+
+static i16 clampSpeed(i32 value, i32 most) {
+	return (i16) (value > most ? most : value < -most ? -most : value);
+}
+
+static u8 deviceRead(int n) {
+	struct MsDpad* d = &ms.device[n].dpad;
+	u32 held = ms.pad[n];
+	u8 data = 0;
+	switch (ms.device[n].type) {
+	case MS_DEVICE_GAMEPAD:
+		return gamepadRead(n);
+	case MS_DEVICE_LIGHT_PHASER:
+		// ares's: the trigger, and no light seen
+		return (u8) (0x6f | (!(held & MS_1)) << 4);
+	case MS_DEVICE_PADDLE:
+		if (ms.device[n].secondNibble) {
+			data = (u8) BITS(ms.device[n].value, 4, 7);
+		} else {
+			// -32768 to 32767 made 0 to 255
+			ms.device[n].value = (u8) ((ms.axisX[n] + 32768.0) * 255.0 / 65535.0);
+			data = (u8) BITS(ms.device[n].value, 0, 3);
+		}
+		return (u8) (data | (!(held & MS_1)) << 4 | ms.device[n].secondNibble << 5 | 1 << 6);
+	case MS_DEVICE_SPORTS_PAD:
+		return (u8) (ms.device[n].status[ms.device[n].index] | (!(held & MS_1)) << 4 | (!(held & MS_2)) << 5 | 1 << 6);
+	case MS_DEVICE_MD_CONTROL_PAD:
+	case MS_DEVICE_MD_FIGHTING_PAD: {
+		dpadUpdate(d, held & MS_UP, held & MS_DOWN, held & MS_LEFT, held & MS_RIGHT);
+		bool six = ms.device[n].type == MS_DEVICE_MD_FIGHTING_PAD;
+		u8 counter = six ? ms.device[n].counter : 0;
+		u8 select = six ? ms.device[n].select : ms.device[n].th;
+		if (select == 0) {
+			if (counter == 0 || counter == 1 || counter == 4) {
+				data = (u8) (d->upLatch | d->downLatch << 1 | 3 << 2);
+			}
+			if (counter == 2) {
+				data = 15;  // how a game tells there are six buttons
+			}
+			data |= (u8) ((held & MS_A ? 0x10 : 0) | (held & MS_MD_START ? 0x20 : 0));
+		} else if (counter == 3) {
+			data = (u8) ((held & MS_Z ? 1 : 0) | (held & MS_Y ? 2 : 0) | (held & MS_X ? 4 : 0) | (held & MS_MODE ? 8 : 0));
+		} else {
+			data = (u8) (d->upLatch | d->downLatch << 1 | d->leftLatch << 2 | d->rightLatch << 3 | (held & MS_1 ? 0x10 : 0) | (held & MS_C ? 0x20 : 0));
+		}
+		return (u8) ((~data & 0x3f) | select << 6);
+	}
+	case MS_DEVICE_MOUSE:
+		data = ms.device[n].th ? ms.device[n].status[0] : ms.device[n].status[ms.device[n].index];
+		return (u8) (data | ms.device[n].tl << 4 | ms.device[n].tr << 5 | 1 << 6);
+	}
+	return 0x7f;
+}
+
+static void deviceWrite(int n, u8 data) {
+	switch (ms.device[n].type) {
+	case MS_DEVICE_SPORTS_PAD:
+		// TH low for 60 us starts the four nibbles over; each edge of TH moves on to the next.
+		if (ms.device[n].th && !BIT(data, 3)) {
+			ms.device[n].timeout = 60;
+			ms.device[n].index = (ms.device[n].index + 1) & 3;
+		}
+		if (!ms.device[n].th && BIT(data, 3)) {
+			ms.device[n].index = (ms.device[n].index + 1) & 3;
+		}
+		ms.device[n].th = BIT(data, 3);
+		return;
+	case MS_DEVICE_MD_CONTROL_PAD:
+		ms.device[n].th = BIT(data, 3);
+		return;
+	case MS_DEVICE_MD_FIGHTING_PAD:
+		if (!ms.device[n].select && BIT(data, 3) && ++ms.device[n].counter == 5) {
+			ms.device[n].counter = 0;
+		}
+		ms.device[n].select = BIT(data, 3);
+		ms.device[n].timeout = 1600;  // about 1.6 ms
+		return;
+	case MS_DEVICE_MOUSE:
+		if (!BIT(data, 3) && ms.device[n].th) {
+			// TH falling: what it holds and how far it moved, from the second nibble on.
+			u8* status = ms.device[n].status;
+			u32 held = ms.pad[n];
+			ms.device[n].index = 1;
+			status[5] = (u8) ((held & MS_1 ? 1 : 0) | (held & MS_2 ? 2 : 0) | (held & MS_MIDDLE ? 4 : 0) | (held & MS_MD_START ? 8 : 0));
+			i16 x = clampSpeed((i16) ms.axisX[n], 255), y = clampSpeed((i16) -ms.axisY[n], 255);
+			status[4] = (u8) (BIT(x, 8) | BIT(y, 8) << 1);
+			status[6] = (u8) BITS(x, 4, 7), status[7] = (u8) BITS(x, 0, 3);
+			status[8] = (u8) BITS(y, 4, 7), status[9] = (u8) BITS(y, 0, 3);
+		}
+		ms.device[n].tr = BIT(data, 2);
+		if (ms.device[n].tr != ms.device[n].tl) {
+			ms.device[n].timeout = 28;  // it answers 14 us later
+		}
+		ms.device[n].th = BIT(data, 3);
+		return;
+	}
+}
+
+static bool deviceTimed(int type) {
+	return type == MS_DEVICE_PADDLE || type == MS_DEVICE_SPORTS_PAD || type == MS_DEVICE_MD_FIGHTING_PAD || type == MS_DEVICE_MOUSE;
+}
+
+// A device's clock, until it is ahead of the CPU.
+static void deviceRun(int n) {
+	struct Thread* t = &ms.deviceThread[n];
+	do {
+		switch (ms.device[n].type) {
+		case MS_DEVICE_PADDLE:
+			ms.device[n].secondNibble ^= 1;
+			break;
+		case MS_DEVICE_SPORTS_PAD:
+			// TH held low for 60 us: the speeds are taken, and it starts over at the first nibble.
+			if (!ms.device[n].th && ms.device[n].timeout && !--ms.device[n].timeout) {
+				ms.device[n].index = 0;
+				i16 x = clampSpeed((i16) -ms.axisX[n], 60), y = clampSpeed((i16) -ms.axisY[n], 60);
+				ms.device[n].status[0] = (u8) BITS(x, 4, 7), ms.device[n].status[1] = (u8) BITS(x, 0, 3);
+				ms.device[n].status[2] = (u8) BITS(y, 4, 7), ms.device[n].status[3] = (u8) BITS(y, 0, 3);
+			}
+			break;
+		case MS_DEVICE_MD_FIGHTING_PAD:
+			if (ms.device[n].timeout) {
+				ms.device[n].timeout--;
+			} else {
+				ms.device[n].counter = 0;
+			}
+			break;
+		case MS_DEVICE_MOUSE:
+			if (ms.device[n].timeout) {
+				ms.device[n].timeout--;
+				if (ms.device[n].timeout == 20 && ++ms.device[n].index > 9) {
+					ms.device[n].index = 1;
+				}
+				if (ms.device[n].timeout == 0) {
+					ms.device[n].tl = ms.device[n].tr;
+				}
+			}
+			break;
+		}
+		t->clock += t->scalar;
+	} while (!(ms.cpuThread.clock < t->clock));
 }
 
 // The console's own controls read (ares's System::Controls::poll): once a frame, and by the Game
@@ -251,13 +404,13 @@ static u8 cpuIn(u16 address) {
 		static const u8 mutes[2][2] = { { 3, 0 }, { 1, 2 } };  // by the PSG's mute, then the FM unit's
 		data = (u8) (mutes[ms.psg.mute][ms.opll.mute] | BIT(ms.vdp.io.ccounter, 3) << 5 | BIT(ms.vdp.io.ccounter, 7) << 6 | BIT(ms.vdp.io.ccounter, 11) << 7);
 	} else if ((port & 0xc1) == 0xc0 && !lcd) {
-		u8 port1 = gamepadRead(0), port2 = gamepadRead(1);
+		u8 port1 = deviceRead(0), port2 = deviceRead(1);
 		data = (u8) (BITS(port1, 0, 5) | BITS(port2, 0, 1) << 6);
 		if (ms.port[0].trDirection == 0) {
 			data = (u8) ((data & ~0x20) | ms.port[0].trLevel << 5);
 		}
 	} else if ((port & 0xc1) == 0xc1 && !lcd) {
-		u8 port1 = gamepadRead(0), port2 = gamepadRead(1);
+		u8 port1 = deviceRead(0), port2 = deviceRead(1);
 		data = (u8) (BITS(port2, 2, 5) | (ms.region == MS_NTSC_J ? 1 : !ms.controls.reset) << 4 | 1 << 5 | BIT(port1, 6) << 6 | BIT(port2, 6) << 7);
 		if (ms.port[1].trDirection == 0) {
 			data = (u8) ((data & ~0x08) | ms.port[1].trLevel << 3);
@@ -337,6 +490,8 @@ static void cpuOut(u16 address, u8 data) {
 		if (!thLevel2 && ms.port[1].thLevel) {
 			msVdpHcounterLatch();
 		}
+		deviceWrite(0, (u8) (BITS(data, 0, 1) | BIT(data, 4) << 2 | BIT(data, 5) << 3));
+		deviceWrite(1, (u8) (BITS(data, 2, 3) | BIT(data, 6) << 2 | BIT(data, 7) << 3));
 	} else if ((port & 0xc0) == 0x40) {
 		sn76489Write(&ms.psg.chip, data);
 	} else if ((port & 0xc1) == 0x80) {
@@ -377,14 +532,16 @@ void msFrameEvent(void) {
 	// ares's screen clears a picture once it has been shown, so a frame is drawn on a blank one.
 	memset(ms.canvas, 0, sizeof(u32) * MS_SCREEN_WIDTH * (size_t) msScreenHeight());
 	controlsPoll();
-	struct Thread* threads[4] = { &ms.cpuThread, &ms.vdpThread, &ms.psgThread, &ms.opllThread };
-	unsigned const count = ms.hasOpll ? 4 : 3;
 	u64 minimum = (u64) -1;
-	for (unsigned n = 0; n < count; ++n) {
-		minimum = threads[n]->clock - n < minimum ? threads[n]->clock - n : minimum;
+	for (unsigned n = 0; n < 6; ++n) {
+		if (ms.threads[n] && ms.threads[n]->clock - n < minimum) {
+			minimum = ms.threads[n]->clock - n;
+		}
 	}
-	for (unsigned n = 0; n < count; ++n) {
-		threads[n]->clock -= minimum;
+	for (unsigned n = 0; n < 6; ++n) {
+		if (ms.threads[n]) {
+			ms.threads[n]->clock -= minimum;
+		}
 	}
 }
 
@@ -451,8 +608,26 @@ void msPower(void) {
 		threadFrequency(&ms.opllThread, ms.colorburst / 72.0);
 		ms.opll.mute = 1;
 	}
-	// The scheduler: each part's clock starts at its place in the order.
-	ms.cpuThread.clock = 0, ms.vdpThread.clock = 1, ms.psgThread.clock = 2, ms.opllThread.clock = 3;
+	// The scheduler: each part's clock starts at its place in the order, the devices that keep time first
+	// (made when they were plugged in, before the power came on).
+	memset(ms.threads, 0, sizeof(ms.threads));
+	u32 place = 0;
+	for (int n = 0; n < 2; ++n) {
+		if (deviceTimed(ms.device[n].type)) {
+			static const double rates[] = {[MS_DEVICE_PADDLE] = 18000, [MS_DEVICE_SPORTS_PAD] = 1000000, [MS_DEVICE_MD_FIGHTING_PAD] = 1000000, [MS_DEVICE_MOUSE] = 2000000};
+			threadFrequency(&ms.deviceThread[n], rates[ms.device[n].type]);
+			ms.threads[place++] = &ms.deviceThread[n];
+		}
+	}
+	ms.threads[place++] = &ms.cpuThread;
+	ms.threads[place++] = &ms.vdpThread;
+	ms.threads[place++] = &ms.psgThread;
+	if (ms.hasOpll) {
+		ms.threads[place++] = &ms.opllThread;
+	}
+	for (u32 n = 0; n < place; ++n) {
+		ms.threads[n]->clock = n;
+	}
 	ms.vdpHorizon = 0;
 	ms.frame = false;
 }
@@ -527,6 +702,13 @@ void msUnload(void) {
 	ms.psgSample = psgSample, ms.opllSample = opllSample;
 }
 
+static int deviceTypes[2] = {MS_DEVICE_GAMEPAD, MS_DEVICE_GAMEPAD};
+
+void msSetDevices(int first, int second) {
+	deviceTypes[0] = first;
+	deviceTypes[1] = second;
+}
+
 bool msLoad(int model, int region, const u8* rom, size_t size, const struct MsGame* game, const u8* save, size_t saveSize) {
 	msUnload();
 	if (!size || size > 64u << 20) {
@@ -539,6 +721,21 @@ bool msLoad(int model, int region, const u8* rom, size_t size, const struct MsGa
 	// The FM unit is in Japanese consoles (the Mark III's goes in its expansion port).
 	ms.hasOpll = model != MS_GAME_GEAR && region == MS_NTSC_J;
 	ms.vdp.revision = (model == MS_MARK_III || model == MS_MASTER_SYSTEM_I) && region == MS_NTSC_J ? 1 : 2;
+	// The devices as they are when plugged in (none on a Game Gear, which has its own controls).
+	for (int n = 0; n < 2; ++n) {
+		memset(&ms.device[n], 0, sizeof(ms.device[n]));
+		ms.device[n].type = model == MS_GAME_GEAR ? MS_DEVICE_NONE : (u8) deviceTypes[n];
+		if (ms.device[n].type == MS_DEVICE_SPORTS_PAD) {
+			ms.device[n].th = 1;
+		}
+		if (ms.device[n].type == MS_DEVICE_MD_FIGHTING_PAD) {
+			ms.device[n].select = 1;
+		}
+		if (ms.device[n].type == MS_DEVICE_MOUSE) {
+			ms.device[n].th = ms.device[n].tr = ms.device[n].tl = 1;
+			ms.device[n].status[1] = 0xb, ms.device[n].status[2] = 0xf, ms.device[n].status[3] = 0xf;
+		}
+	}
 	ms.cart.board = game->board;
 	ms.cart.romSize = (u32) size;
 	ms.cart.rom = memoryMake(rom, (u32) size, &ms.cart.romMask);

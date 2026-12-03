@@ -500,6 +500,16 @@ int main(int argc, char** argv) {
 	stereo = gg;
 	ms.psgSample = psgSample;
 	ms.opllSample = opllSample;
+	// PAD: what is in the first port (paddle, sportspad, phaser, mdpad, md6 or mouse); a pad otherwise.
+	static const char* const devices[] = {[MS_DEVICE_PADDLE] = "paddle", [MS_DEVICE_SPORTS_PAD] = "sportspad", [MS_DEVICE_LIGHT_PHASER] = "phaser",
+	                                      [MS_DEVICE_MD_CONTROL_PAD] = "mdpad", [MS_DEVICE_MD_FIGHTING_PAD] = "md6", [MS_DEVICE_MOUSE] = "mouse"};
+	int device = MS_DEVICE_GAMEPAD;
+	for (int n = 0; n < (int) (sizeof(devices) / sizeof(devices[0])); ++n) {
+		if (devices[n] && getenv("PAD") && !strcmp(getenv("PAD"), devices[n])) {
+			device = n;
+		}
+	}
+	msSetDevices(device, MS_DEVICE_GAMEPAD);
 	if (!msLoad(gg ? MS_GAME_GEAR : MS_MASTER_SYSTEM_I, region, rom, size, &game, NULL, 0)) {
 		fprintf(stderr, "can't load the game\n");
 		return 1;
@@ -526,6 +536,27 @@ int main(int argc, char** argv) {
 			ms.console = phase >= 60 && phase < 66 ? MS_PAUSE : 0;
 			ms.pad[0] = (u8) ((phase >= 120 && phase < 126 ? MS_1 : 0) | (phase >= 150 && phase < 170 ? MS_RIGHT : 0) |
 			                  (phase >= 180 && phase < 186 ? MS_2 : 0) | (phase >= 200 && phase < 220 ? MS_DOWN : 0));
+			if (device == MS_DEVICE_MD_CONTROL_PAD || device == MS_DEVICE_MD_FIGHTING_PAD) {
+				// As on a Mega Drive: Start, A, Right, B and C, Down, and the six-button pad's others.
+				ms.pad[0] = (phase >= 60 && phase < 66 ? MS_MD_START : 0) | (phase >= 120 && phase < 126 ? MS_A : 0) | (phase >= 150 && phase < 170 ? MS_RIGHT : 0) |
+				            (phase >= 180 && phase < 186 ? MS_1 | MS_C : 0) | (phase >= 200 && phase < 220 ? MS_DOWN : 0) |
+				            (phase >= 100 && phase < 106 ? MS_X | MS_Z : 0) | (phase >= 225 && phase < 231 ? MS_Y | MS_MODE : 0);
+			}
+			if (device == MS_DEVICE_MOUSE) {
+				ms.pad[0] = (phase >= 60 && phase < 66 ? MS_MD_START : 0) | (phase >= 120 && phase < 126 ? MS_1 : 0) | (phase >= 180 && phase < 186 ? MS_2 : 0) |
+				            (phase >= 100 && phase < 106 ? MS_MIDDLE : 0);
+			}
+			if (device == MS_DEVICE_PADDLE || device == MS_DEVICE_LIGHT_PHASER) {
+				ms.pad[0] = phase >= 120 && phase < 126 ? MS_1 : 0;
+			}
+			// The axes: a paddle turned from one end to the other and back; the Sports Pad and the mouse moved
+			// right, down, left and up in turn.
+			ms.axisX[0] = phase < 120 ? -32768 + (i32) phase * 546 : 32767 - (i32) (phase - 120) * 546;
+			ms.axisY[0] = 0;
+			if (device == MS_DEVICE_SPORTS_PAD || device == MS_DEVICE_MOUSE) {
+				ms.axisX[0] = phase >= 130 && phase < 160 ? 6 : phase >= 190 && phase < 220 ? -6 : 0;
+				ms.axisY[0] = phase >= 160 && phase < 190 ? 4 : phase >= 220 && phase < 240 ? -9 : 0;
+			}
 		}
 		msRunFrame();
 		videoHash = fnv(14695981039346656037ull, ms.picture, pixels * sizeof(u32));

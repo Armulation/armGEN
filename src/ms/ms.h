@@ -21,6 +21,14 @@ enum {
 };
 // A controller's buttons, and the console's (Pause on a Master System, Start on a Game Gear).
 enum { MS_UP = 1, MS_DOWN = 2, MS_LEFT = 4, MS_RIGHT = 8, MS_1 = 16, MS_2 = 32, MS_PAUSE = 64, MS_START = 64, MS_RESET = 128 };
+// A Mega Drive pad's other buttons (its B is 1 and C is 2), the paddle's and the Light Phaser's (1), and the
+// mouse's (left 1, right 2).
+enum { MS_A = 1 << 8, MS_C = 1 << 9, MS_X = 1 << 10, MS_Y = 1 << 11, MS_Z = 1 << 12, MS_MODE = 1 << 13, MS_MD_START = 1 << 14, MS_MIDDLE = 1 << 15 };
+// What is plugged into a controller port (ares/ms/controller).
+enum {
+	MS_DEVICE_NONE, MS_DEVICE_GAMEPAD, MS_DEVICE_LIGHT_PHASER, MS_DEVICE_PADDLE, MS_DEVICE_SPORTS_PAD,
+	MS_DEVICE_MD_CONTROL_PAD, MS_DEVICE_MD_FIGHTING_PAD, MS_DEVICE_MOUSE,
+};
 enum { MS_SCREEN_WIDTH = 284, MS_SCREEN_HEIGHT_NTSC = 243, MS_SCREEN_HEIGHT_PAL = 288 };
 
 // A pad's or the Game Gear's D-pad: opposite directions held together give the one pressed last.
@@ -107,6 +115,9 @@ struct Ms {
 	bool hasOpll;     // the FM unit, in Japanese consoles
 	double colorburst;
 	struct Thread cpuThread, vdpThread, psgThread, opllThread;
+	struct Thread deviceThread[2];  // a paddle's, Sports Pad's, six-button pad's or mouse's own clock
+	// Every part that keeps time, at its place in ares's scheduler (NULL where there is none).
+	struct Thread* threads[6];
 	// The clock past which the VDP, left behind the CPU while nothing could see it, has to be run (vdp.c).
 	u64 vdpHorizon;
 	struct Z80 z80;
@@ -148,8 +159,20 @@ struct Ms {
 	} controls;
 
 	// What is held now: each controller's buttons, and the console's (the Game Gear's are pad[0]'s
-	// with MS_START). The frontend sets them before each frame.
-	u8 pad[2], console;
+	// with MS_START). The frontend sets them before each frame, with the paddle's position, the Sports
+	// Pad's speed and the mouse's movement since it was last read (-32768 to 32767; right and down are
+	// positive, as is a paddle turned clockwise).
+	u32 pad[2];
+	u8 console;
+	i32 axisX[2], axisY[2];
+	// The devices in the ports (MS_DEVICE_*) and what each keeps.
+	struct {
+		u8 type;
+		u8 th, tr, tl, select, counter, index, secondNibble, value;
+		u8 status[10];
+		u32 timeout;
+		struct MsDpad dpad;
+	} device[2];
 	// The picture: 284 wide, 243 or 288 lines, each pixel a colour (6 bits on a Master System, 12 on a
 	// Game Gear). picture is the frame last finished, canvas the one being drawn.
 	u32 screens[2][MS_SCREEN_WIDTH * MS_SCREEN_HEIGHT_PAL];
@@ -180,6 +203,8 @@ int msRegion(u8 regions);
 bool msLoad(int model, int region, const u8* rom, size_t size, const struct MsGame* game, const u8* save, size_t saveSize);
 void msUnload(void);
 void msPower(void);
+// The devices plugged into the two controller ports (MS_DEVICE_*), for games loaded from now on.
+void msSetDevices(int first, int second);
 // Runs to the end of the frame: ms.picture is it.
 void msRunFrame(void);
 int msScreenHeight(void);

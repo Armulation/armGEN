@@ -7,7 +7,8 @@
 // env: FRAMELOG (a line per frame: its number and the picture's hash), AUDIOOUT (prefix: each sound
 // chip's samples as 16-bit, in <prefix>.<chip>), INPUT=1 (buttons pressed on a schedule), RAWOUT and
 // RAWFRAME (one frame's canvas), REGION (NTSC-U, NTSC-J or PAL instead of the game's first choice), PAD (6:
-// six-button pads; mouse: a Mega Mouse in the first port),
+// six-button pads; mouse: a Mega Mouse in the first port; on a Master System paddle, sportspad, phaser,
+// mdpad, md6 or mouse there),
 // NOHASH=1 (no hashes made, for timing)
 #include <ares/ares.hpp>
 #include <mia/mia.hpp>
@@ -160,7 +161,7 @@ struct Runner : ares::Platform {
     if(phase >=  60 && phase <  66) return name == "Start" || name == "Pause";
     if(phase >= 100 && phase < 106) return name == "X" || name == "Z";
     if(phase >= 225 && phase < 231) return name == "Y" || name == "Mode";
-    if(phase >= 120 && phase < 126) return name == "1" || name == "A";
+    if(phase >= 120 && phase < 126) return name == "1" || name == "A" || name == "Button" || name == "Trigger";
     if(phase >= 150 && phase < 170) return name == "Right";
     if(phase >= 180 && phase < 186) return name == "2" || name == "B" || name == "C";
     if(phase >= 200 && phase < 220) return name == "Down";
@@ -190,8 +191,20 @@ struct Runner : ares::Platform {
     }
   }
 
+  //a Master System paddle turned from one end to the other and back; the Sports Pad moved as the mouse is
+  auto axes(ares::Node::Input::Axis axis, const string& device) -> void {
+    unsigned phase = aresrunInputFrame % 240;
+    s32 value = 0;
+    if(pressing && device == "Paddle") value = phase < 120 ? -32768 + (s32)phase * 546 : 32767 - (s32)(phase - 120) * 546;
+    if(pressing && device == "Sports Pad" && axis->name() == "X") value = phase >= 130 && phase < 160 ? 6 : phase >= 190 && phase < 220 ? -6 : 0;
+    if(pressing && device == "Sports Pad" && axis->name() == "Y") value = phase >= 160 && phase < 190 ? 4 : phase >= 220 && phase < 240 ? -9 : 0;
+    axis->setValue(value);
+  }
+
   auto input(ares::Node::Input::Input node) -> void override {
-    if(auto peripheral = node->parent().lock(); peripheral && peripheral->name() == "Mega Mouse") return mouse(node);
+    auto peripheral = node->parent().lock();
+    if(peripheral && peripheral->name() == "Mega Mouse") return mouse(node);
+    if(auto axis = node->cast<ares::Node::Input::Axis>()) return axes(axis, peripheral ? peripheral->name() : string{});
     auto button = node->cast<ares::Node::Input::Button>();
     if(!button) return;
     //the console's own controls, and the first controller
@@ -268,7 +281,15 @@ auto nall::main(Arguments arguments) -> void {
   }
   for(const char* name : {"Controller Port 1", "Controller Port 2"}) {
     string pad = std::getenv("PAD") ? std::getenv("PAD") : "";
-    string device = !md ? "Gamepad" : pad == "6" ? "Fighting Pad" : pad == "mouse" && string{name} == "Controller Port 1" ? "Mega Mouse" : "Control Pad";
+    string device = md ? (pad == "6" ? "Fighting Pad" : pad == "mouse" && string{name} == "Controller Port 1" ? "Mega Mouse" : "Control Pad") : "Gamepad";
+    if(!md && string{name} == "Controller Port 1") {
+      if(pad == "paddle") device = "Paddle";
+      if(pad == "sportspad") device = "Sports Pad";
+      if(pad == "phaser") device = "Light Phaser";
+      if(pad == "mdpad") device = "MD Control Pad";
+      if(pad == "md6") device = "MD Fighting Pad";
+      if(pad == "mouse") device = "Mega Mouse";
+    }
     if(auto port = root->find<ares::Node::Port>(name)) { port->allocate(device); port->connect(); }
   }
   //no filters and no resampling: the samples come out as the chips made them
