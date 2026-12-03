@@ -685,8 +685,15 @@ u16 mdBusAccessRead(unsigned upper, unsigned lower, u32 address, u16 data) {
 		return md.cpu.tmss[address >> 1 & 1023];  // the boot ROM in the cartridge's place
 	}
 	if (md.megaCD && address <= 0x9fffff && !md.cart.rom) {
-		// With no cartridge the Mega CD answers below $400000, and nothing above.
-		return address <= 0x3fffff ? mcdReadExternal(upper, lower, address, data) : data;
+		// With no cartridge the Mega CD answers below $400000, and nothing above (but a RAM cartridge).
+		if (address <= 0x3fffff) {
+			return mcdReadExternal(upper, lower, address, data);
+		}
+		if (mcd.cartRamId && address <= 0x7fffff) {
+			u8 value = address < 0x600000 ? mcd.cartRamId : address < 0x700000 ? mcd.cartRam[address >> 1 & 0x7ffff] : mcd.cartRamWritable;
+			return (u16) (0xff00 | value);
+		}
+		return data;
 	}
 	if (md.megaCD && address >= 0x400000 && address <= 0x7fffff) {
 		// With a cartridge in, the Mega CD is at $400000.
@@ -739,6 +746,12 @@ void mdBusAccessWrite(unsigned upper, unsigned lower, u32 address, u16 data) {
 	if (md.megaCD && address <= 0x9fffff && !md.cart.rom) {
 		if (address <= 0x3fffff) {
 			mcdWriteExternal(upper, lower, address, data);
+		} else if (mcd.cartRamId && lower && address >= 0x600000 && address <= 0x7fffff) {
+			if (address >= 0x700000) {
+				mcd.cartRamWritable = data & 1;
+			} else if (mcd.cartRamWritable) {
+				mcd.cartRam[address >> 1 & 0x7ffff] = (u8) data;
+			}
 		}
 		return;
 	}
@@ -1331,6 +1344,7 @@ static void plugMice(void) {
 	}
 }
 static bool loading32x;
+static bool ramCart;  // for Mega CD games loaded from now on
 
 void mdPlug(int port, int device) {
 	struct MdPort* p = &md.ports[port & 1];
@@ -1378,6 +1392,15 @@ u8* mdSaveMemory(size_t* size) {
 	}
 	*size = 0;
 	return NULL;
+}
+
+void mdSetRamCart(bool on) {
+	ramCart = on;
+}
+
+u8* mdRamCart(size_t* size) {
+	*size = md.megaCD && mcd.cartRamId ? sizeof(mcd.cartRam) : 0;
+	return *size ? mcd.cartRam : NULL;
 }
 
 u8* mdBackupRam(size_t* size) {
@@ -1637,6 +1660,22 @@ bool mdLoadCd(const u8* bios, size_t size, struct Disc* disc, int region) {
 	md.frequency = md.region == MD_PAL ? 4433618.75 * 12.0 : 315.0 / 88.0 * 1000000.0 * 15.0;
 	md.cpu.minCyclesBetweenSyncs = 0;
 	mcdLoad(bios, size, disc);
+	if (ramCart) {
+		// blank, and formatted as the BIOS formats one: the directory's last 64 bytes, with the blocks free
+		static const u8 format[64] = {
+			'_', '_', '_', '_', '_', '_', '_', '_', '_', '_', '_', 0, 0, 0, 0, 0x40,
+			[32] = 'S', 'E', 'G', 'A', '_', 'C', 'D', '_', 'R', 'O', 'M', 0, 1, 0, 0, 0,
+			'R', 'A', 'M', '_', 'C', 'A', 'R', 'T', 'R', 'I', 'D', 'G', 'E', '_', '_', '_',
+		};
+		u8* end = mcd.cartRam + sizeof(mcd.cartRam) - 64;
+		memcpy(end, format, 64);
+		u16 blocks = (u16) (sizeof(mcd.cartRam) / 64 - 3);
+		for (int n = 0; n < 4; ++n) {
+			end[16 + 2 * n] = (u8) (blocks >> 8), end[17 + 2 * n] = (u8) blocks;
+		}
+		mcd.cartRamId = 6;
+		mcd.cartRamWritable = 1;
+	}
 
 	md.rows = (md.region == MD_PAL ? 294 : 243) * 2;
 	md.canvas = calloc(MD_SCREEN_WIDTH * md.rows, sizeof(u32));

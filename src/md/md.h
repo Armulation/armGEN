@@ -386,6 +386,10 @@ extern struct Md md;
 // md.c
 bool mdLoad(const u8* rom, size_t size, const char* name, int region);  // region: MD_* or -1 to pick
 void mdSetPads(int first, int second);
+// A Mega CD backup RAM cartridge (512 KiB) in the slot of discs loaded from now on, and its memory (NULL
+// if there is none) for a frontend to keep in a file. Not in ares.
+void mdSetRamCart(bool on);
+u8* mdRamCart(size_t* size);
 // The game loaded, under a lock-on cartridge: its 2 MiB at $000000, the game's ROM (2 MiB or less,
 // repeated) at $200000, and its second ROM (256 KiB, optional) at $300000 while $a130f1 bit 0 is set.
 // Not in ares. False (and the game alone) if the game is too big or on a board of its own.

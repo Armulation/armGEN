@@ -142,6 +142,11 @@ struct Mcd {
 	u16 pram[262144];  // program RAM
 	u16 wram[131072];  // word RAM
 	u8 bram[8192];     // backup RAM
+	// A backup RAM cartridge in the cartridge slot (not in ares): its size code at $400001 (8 KiB << it;
+	// 0: none), its memory on the odd bytes of $600000-$6fffff, and the switch at $7fffff that lets it
+	// be written (bit 0).
+	u8 cartRam[512 << 10];
+	u8 cartRamId, cartRamWritable;
 	struct {
 		u16 divider, dma;
 		double pcm;
