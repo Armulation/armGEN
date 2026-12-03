@@ -201,6 +201,13 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		NULL, "input", { { "Normal", NULL }, { "Inverted", NULL }, { NULL, NULL } }, "Normal" },
 	{ "armgen_crosshair", "Light Gun Crosshair", NULL, "A crosshair where the Light Phaser points.",
 		NULL, "input", { { "Off", NULL }, { "On", NULL }, { NULL, NULL } }, "Off" },
+	{ "armgen_gun_offset_x", "Light Gun Offset Across", NULL,
+		"Where a Mega Drive light gun's shots land against where it points, in steps of two pixels: for a "
+		"game whose shots land to one side.",
+		NULL, "input", { { "0", NULL }, { "-8", NULL }, { "-6", NULL }, { "-4", NULL }, { "-2", NULL }, { "-1", NULL }, { "1", NULL }, { "2", NULL }, { "4", NULL }, { "6", NULL }, { "8", NULL }, { NULL, NULL } }, "0" },
+	{ "armgen_gun_offset_y", "Light Gun Offset Down", NULL,
+		"The same, in lines, for a game whose shots land above or below.",
+		NULL, "input", { { "0", NULL }, { "-16", NULL }, { "-8", NULL }, { "-4", NULL }, { "-2", NULL }, { "2", NULL }, { "4", NULL }, { "8", NULL }, { "16", NULL }, { NULL, NULL } }, "0" },
 	{ "armgen_paddle_speed", "Paddle and Sports Pad Speed", NULL, "How far a turn of the stick or a move of the mouse turns the paddle or rolls the Sports Pad.",
 		NULL, "input", { { "100%", NULL }, { "25%", NULL }, { "50%", NULL }, { "75%", NULL }, { "150%", NULL }, { "200%", NULL }, { "300%", NULL }, { NULL, NULL } }, "100%" },
 	{ NULL, NULL, NULL, NULL, NULL, NULL, { { NULL, NULL } }, NULL },
@@ -234,6 +241,7 @@ static double lowpass, eqLow = 1, eqMid = 1, eqHigh = 1, paddleSpeed = 1;
 static u8 psgGains[4], fmGains[6], opllGains[9];
 static bool sixButtons = true;
 static bool vgmWanted, replaySwitch = true;
+static int gunOffsetX, gunOffsetY;
 
 static int percent(const char* key) {
 	return optionChoice(environment, key, percents, sizeof(percents) / sizeof(percents[0]), 100);
@@ -265,6 +273,10 @@ static void readOptions(void) {
 	sixButtons = !optionIs(environment, "armgen_pad", "3-Button");
 	vgmWanted = optionIs(environment, "armgen_vgm", "On");
 	replaySwitch = !optionIs(environment, "armgen_replay_switch", "Off");
+	const char* offset = optionValue(environment, "armgen_gun_offset_x");
+	gunOffsetX = offset ? atoi(offset) : 0;
+	offset = optionValue(environment, "armgen_gun_offset_y");
+	gunOffsetY = offset ? atoi(offset) : 0;
 	static const char* const psgKeys[] = {"armgen_psg_0", "armgen_psg_1", "armgen_psg_2", "armgen_psg_3"};
 	static const char* const fmKeys[] = {"armgen_fm_0", "armgen_fm_1", "armgen_fm_2", "armgen_fm_3", "armgen_fm_4", "armgen_fm_5"};
 	static const char* const opllKeys[] = {"armgen_opll_0", "armgen_opll_1", "armgen_opll_2", "armgen_opll_3", "armgen_opll_4",
@@ -607,6 +619,8 @@ struct Shown {
 };
 
 static int shownLeft, shownTop;  // where the picture shown starts on an 8-bit system's canvas
+static int mdShownLeft = 105, mdShownTop = 11, mdActiveTop = 11;  // and on the Mega Drive's (in 1495ths and lines)
+static unsigned mdShownWidth = 1280, mdShownRows = 224;
 static unsigned shownWidth = 256, shownHeight = 192;
 
 // The part of the canvas shown: ares's active area, with as much of the border as chosen.
@@ -632,6 +646,9 @@ static struct Shown drawPicture(void) {
 			rows = height, step = 2, first += md.vdp.state.field ^ 1;
 		}
 		shown.width = width / 4, shown.height = rows;
+		mdShownLeft = (int) x, mdShownWidth = width;
+		mdShownTop = (int) y, mdShownRows = height;  // in lines, not the canvas's interlaced rows
+		mdActiveTop = pal ? 30 + 8 * !md.vdp.latch.overscan : 11;
 		for (u32 r = 0; r < rows && r < OUTPUT_HEIGHT; ++r) {
 			const u32* from = md.shown + (size_t) (first + r * step) * MD_SCREEN_WIDTH + x;
 			u16* to = output + (size_t) r * OUTPUT_WIDTH;
@@ -731,14 +748,14 @@ static void filterPicture(struct Shown* shown) {
 	shown->pitch = width * sizeof(u16);
 }
 
-// The Light Phaser's aim, as the frontend's pointer gives it over the picture.
-static int aimX = -1, aimY = -1;
+// The light guns' aims, as the frontend gives them over the picture (0 to 65535; -1 off the screen).
+static int aimX[4] = {-1, -1, -1, -1}, aimY[4] = {-1, -1, -1, -1};
 
-static void drawCrosshair(const struct Shown* shown) {
-	if (aimX < 0 || aimY < 0) {
+static void drawCrosshair(const struct Shown* shown, int gun) {
+	if (aimX[gun] < 0 || aimY[gun] < 0) {
 		return;
 	}
-	int x = aimX * (int) shown->width / 65536, y = aimY * (int) shown->height / 65536;
+	int x = aimX[gun] * (int) shown->width / 65536, y = aimY[gun] * (int) shown->height / 65536;
 	for (int d = -4; d <= 4; ++d) {
 		if (x + d >= 0 && x + d < (int) shown->width) {
 			output[(size_t) y * OUTPUT_WIDTH + (size_t) (x + d)] ^= 0xffff;
@@ -764,6 +781,8 @@ enum {
 	DEVICE_PADDLE = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 0),
 	DEVICE_SPORTS_PAD = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 1),
 	DEVICE_PHASER = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_LIGHTGUN, 0),
+	DEVICE_MENACER = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_LIGHTGUN, 1),
+	DEVICE_JUSTIFIER = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_LIGHTGUN, 2),
 };
 
 static unsigned portDevice[2] = {RETRO_DEVICE_JOYPAD, RETRO_DEVICE_JOYPAD};
@@ -781,6 +800,7 @@ static int deviceFor(unsigned port) {
 		}
 		return device == RETRO_DEVICE_NONE ? MD_PAD_NONE : device == DEVICE_MD3 ? MD_PAD_CONTROL : device == DEVICE_MD6 ? MD_PAD_FIGHTING
 		       : device == DEVICE_MOUSE ? MD_PAD_MOUSE : device == DEVICE_TEAM_PLAYER ? MD_PAD_TEAM_PLAYER
+		       : device == DEVICE_MENACER ? MD_PAD_MENACER : device == DEVICE_JUSTIFIER ? MD_PAD_JUSTIFIER
 		       : sixButtons ? MD_PAD_FIGHTING : MD_PAD_CONTROL;
 	}
 	switch (device) {
@@ -887,6 +907,25 @@ static void readKeyboard(void) {
 	memcpy(sg.keys, keys, sizeof(keys));
 }
 
+// A Mega Drive light gun: its buttons, and where it points on the picture (the lag the gun's light has,
+// for the Menacer, and the calibration chosen).
+static void mdGun(unsigned player, unsigned gun) {
+	bool offscreen = inputState(player, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN) != 0;
+	int x = inputState(player, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X) + 32768;
+	int y = inputState(player, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y) + 32768;
+	md.pads[gun < 2 ? gun : gun + 2] = (inputState(player, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_TRIGGER) ? MD_GUN_TRIGGER : 0) |
+	                                   (inputState(player, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_AUX_A) ? MD_GUN_A : 0) |
+	                                   (inputState(player, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_AUX_B) ? MD_GUN_B : 0) |
+	                                   (inputState(player, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_START) ? MD_GUN_START : 0);
+	aimX[gun] = offscreen ? -1 : x, aimY[gun] = offscreen ? -1 : y;
+	md.gunOn[gun] = !offscreen;
+	bool wide = md.vdp.latch.displayWidth == 1;
+	md.gunX[gun] = (i16) ((mdShownLeft + x * (int) mdShownWidth / 65536 - 105) / (wide ? 4 : 5));
+	md.gunY[gun] = (i16) (mdShownTop + y * (int) mdShownRows / 65536 - mdActiveTop);
+	md.gunLagH = (i16) ((md.ports[gun & 1].device == MD_PAD_MENACER ? 64 : 0) + gunOffsetX);
+	md.gunLagV = (i16) gunOffsetY;
+}
+
 // The frontend's players in turn: one for each port, or four for a Team Player or the 4-Way Play.
 static void readMdPorts(void) {
 	unsigned player = 0;
@@ -903,6 +942,10 @@ static void readMdPorts(void) {
 			md.pads[port] = (left ? MD_MOUSE_LEFT : 0) | (right ? MD_MOUSE_RIGHT : 0) | (middle ? MD_MOUSE_MIDDLE : 0) |
 			                (held(player, RETRO_DEVICE_ID_JOYPAD_START) ? MD_MOUSE_START : 0);
 			++player;
+		} else if (plugged[port] == MD_PAD_MENACER || plugged[port] == MD_PAD_JUSTIFIER) {
+			for (int gun = 0; gun < (plugged[port] == MD_PAD_JUSTIFIER ? 2 : 1); ++gun) {
+				mdGun(player++, port + 2 * (unsigned) gun);
+			}
 		} else if (plugged[port] != MD_PAD_4WAY_PLAY) {
 			md.pads[port] = mdButtons(player++);
 		}
@@ -963,9 +1006,7 @@ static void readMsPort(unsigned port) {
 		pad = inputState(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_TRIGGER) ? MS_1 : 0;
 		int x = inputState(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X) + 32768;
 		int y = inputState(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y) + 32768;
-		if (port == 0) {
-			aimX = offscreen ? -1 : x, aimY = offscreen ? -1 : y;
-		}
+		aimX[port] = offscreen ? -1 : x, aimY[port] = offscreen ? -1 : y;
 		// the screen's point on the canvas, and on the picture as the VDP counts it
 		ms.gunOn[port] = !offscreen;
 		ms.gunX[port] = (i16) (shownLeft + x * (int) shownWidth / 65536 - 13);
@@ -981,7 +1022,9 @@ static void readMsPort(unsigned port) {
 
 static void readPads(void) {
 	inputPoll();
-	aimX = aimY = -1;
+	for (int n = 0; n < 4; ++n) {
+		aimX[n] = aimY[n] = -1;
+	}
 	if (megaDrive()) {
 		readMdPorts();
 	}
@@ -1068,6 +1111,8 @@ static void giveControllerInfo(void) {
 		{ "Mega Mouse", DEVICE_MOUSE },
 		{ "Team Player", DEVICE_TEAM_PLAYER },
 		{ "4-Way Play", DEVICE_4WAY_PLAY },
+		{ "Menacer", DEVICE_MENACER },
+		{ "Justifier", DEVICE_JUSTIFIER },
 		{ "None", RETRO_DEVICE_NONE },
 	};
 	static const struct retro_controller_description msDevices[] = {
@@ -1090,7 +1135,7 @@ static void giveControllerInfo(void) {
 		for (int n = 2; n < 8; ++n) {
 			ports[n] = (struct retro_controller_info) {padOnly, 1};
 		}
-		ports[0] = ports[1] = (struct retro_controller_info) {mdDevices, 7};
+		ports[0] = ports[1] = (struct retro_controller_info) {mdDevices, 9};
 		ports[8] = (struct retro_controller_info) {NULL, 0};
 	} else {
 		ports[0] = ports[1] = systemKind == SYSTEM_MS ? (struct retro_controller_info) {msDevices, 9} : (struct retro_controller_info) {padOnly, 1};
@@ -1924,8 +1969,8 @@ void retro_run(void) {
 	if (lcdGhosting) {
 		ghost(&shown);
 	}
-	if (crosshair && plugged[0] == MS_DEVICE_LIGHT_PHASER && (systemKind == SYSTEM_MS)) {
-		drawCrosshair(&shown);
+	for (int gun = 0; crosshair && gun < 4; ++gun) {
+		drawCrosshair(&shown, gun);
 	}
 	double ratio = aspect == 1 ? 4.0 / 3.0 : aspect == 2 ? (double) shown.width / shown.height : shown.aspect;
 	if (ntscFilter != COMPOSITE_OFF) {

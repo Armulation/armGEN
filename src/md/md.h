@@ -32,7 +32,10 @@ enum {
 enum { MD_SCREEN_WIDTH = 1495 };
 // Three buttons; six; the Mega Mouse; Sega's Team Player (four six-button pads in one port); EA's 4-Way
 // Play (four three-button pads, in both ports at once). The last two aren't in ares.
-enum { MD_PAD_NONE, MD_PAD_CONTROL, MD_PAD_FIGHTING, MD_PAD_MOUSE, MD_PAD_TEAM_PLAYER, MD_PAD_4WAY_PLAY };
+// The light guns: Sega's Menacer and Konami's Justifier (two guns on one plug); not in ares either.
+enum { MD_PAD_NONE, MD_PAD_CONTROL, MD_PAD_FIGHTING, MD_PAD_MOUSE, MD_PAD_TEAM_PLAYER, MD_PAD_4WAY_PLAY, MD_PAD_MENACER, MD_PAD_JUSTIFIER };
+// A light gun's buttons (in pads[port], the Justifier's second gun's in pads[port + 4]).
+enum { MD_GUN_TRIGGER = 1 << 0, MD_GUN_A = 1 << 1, MD_GUN_B = 1 << 2, MD_GUN_START = 1 << 3 };
 
 struct MdPixel {
 	u8 color, priority, backdrop;
@@ -363,6 +366,13 @@ struct Md {
 	// pads are pads[4 * port] on, a 4-Way Play's pads[0] to [3].
 	u32 pads[8];
 	i32 mouseX[2], mouseY[2];
+	// Where a light gun points (a pixel of the picture: x across the active width, y from its first
+	// line), for the gun in each port (and the Justifier's second, at [2] and [3]) while gunOn; and how
+	// far the light lags the beam, in H counter steps and lines. Which Justifier gun port B reads.
+	i16 gunX[4], gunY[4];
+	u8 gunOn[4];
+	i16 gunLagH, gunLagV;
+	u8 justifierGun, justifierLines;
 
 	// For the tools: called before each of the 68000's instructions (with its PC and a mix of its state).
 	void (*trace)(u32 pc, u32 extra);

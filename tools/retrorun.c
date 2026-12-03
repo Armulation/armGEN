@@ -142,12 +142,16 @@ static int16_t inputState(unsigned port, unsigned device, unsigned index, unsign
 	if (port < 4 && device == RETRO_DEVICE_ANALOG && index == RETRO_DEVICE_INDEX_ANALOG_LEFT && id < 2) {
 		return sticks[port][id];
 	}
-	// a light gun points where the stick is, its trigger is B, and it is off the screen at the stick's corner
+	// a light gun points where the stick is (off the screen at its corner); its trigger is B, A and X its
+	// other buttons, Start its start
 	if (port < 4 && device == RETRO_DEVICE_LIGHTGUN) {
 		switch (id) {
 		case RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X: return sticks[port][0];
 		case RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y: return sticks[port][1];
 		case RETRO_DEVICE_ID_LIGHTGUN_TRIGGER: return pads[port] & 1;
+		case RETRO_DEVICE_ID_LIGHTGUN_AUX_A: return pads[port] >> 8 & 1;
+		case RETRO_DEVICE_ID_LIGHTGUN_AUX_B: return pads[port] >> 9 & 1;
+		case RETRO_DEVICE_ID_LIGHTGUN_START: return pads[port] >> 3 & 1;
 		case RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN: return sticks[port][0] == -32768 && sticks[port][1] == -32768;
 		}
 		return 0;

@@ -499,6 +499,16 @@ static void portUpdate(unsigned n) {
 	} else if (port->device == MD_PAD_TEAM_PLAYER) {
 		inputData = teamPlayerRead(port, n);
 		inputMask = 0x1f;
+	} else if (port->device == MD_PAD_MENACER) {
+		// its buttons high when held; TH high but for the moment the light reaches it
+		u32 held = md.pads[n];
+		inputData = (u8) ((held & MD_GUN_B ? 1 : 0) | (held & MD_GUN_TRIGGER ? 2 : 0) | (held & MD_GUN_A ? 4 : 0) | (held & MD_GUN_START ? 8 : 0) | 0x40);
+		inputMask = 0x4f;
+	} else if (port->device == MD_PAD_JUSTIFIER) {
+		// with TH high, the 0x30 that says it is there; else the chosen gun's trigger and start, low when held
+		u32 held = md.pads[n + 4 * md.justifierGun];
+		inputData = BIT(md.justifierLines, 6) ? 0x30 : (u8) (0x70 | (held & MD_GUN_TRIGGER ? 0 : 1) | (held & MD_GUN_START ? 0 : 2));
+		inputMask = 0x7f;
 	} else if (port->device == MD_PAD_4WAY_PLAY) {
 		// port B is all outputs; port A reads the pad port B chose, or 0 on up and down (TH chosen: "here")
 		inputData = n ? 0x7f : md.wayLatch & 4 ? 0x7c : padRead(tap, md.pads[md.wayLatch & 3]);
@@ -515,6 +525,10 @@ static void portUpdate(unsigned n) {
 		mouseWrite(port, n, port->dataLines);
 	} else if (port->device == MD_PAD_TEAM_PLAYER && prevLines != port->dataLines) {
 		teamPlayerWrite(port, port->dataLines);
+	} else if (port->device == MD_PAD_JUSTIFIER) {
+		// TR chooses the gun; TH high asks whether it is there
+		md.justifierLines = port->dataLines & outputMask;
+		md.justifierGun = BIT(md.justifierLines, 5);
 	} else if (port->device == MD_PAD_4WAY_PLAY) {
 		if (n && !(port->dataLines & 3)) {
 			md.wayLatch = BITS(port->dataLines, 4, 6);
@@ -963,7 +977,7 @@ void mdPower(bool reset) {
 	}
 	md.vdpDue = md.vdpUntil = md.vdpHorizon = 0;
 	md.drawnFirst = ~0u, md.drawnLast = 0;
-	md.vdpLazy = !md.mega32X && !md.megaCD && md.cart.board != MD_BOARD_SVP;
+	md.vdpLazy = !md.mega32X && !md.megaCD && md.cart.board != MD_BOARD_SVP && md.ports[0].device < MD_PAD_MENACER && md.ports[1].device < MD_PAD_MENACER;
 	md.active = MD_ACTIVE_CPU;
 }
 
@@ -1346,6 +1360,8 @@ void mdPlug(int port, int device) {
 		p->th = p->tr = 1;
 	}
 	padThreads();
+	// a light gun's pulse comes from the VDP at its own time: no running ahead of it
+	md.vdpLazy = md.vdpLazy && device < MD_PAD_MENACER;
 }
 
 

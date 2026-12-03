@@ -1209,6 +1209,33 @@ static void vedge(void) {
 	}
 }
 
+static u16 liveCounters(void);
+
+// A light gun's TH pulse as the beam passes where it points (with the light's lag): the external
+// interrupt if the port asks for it, and the counters latched if they are set to be.
+static u32 gunH(int x, bool wide) {
+	int steps = wide ? 210 : 171, before = wide ? 0xb6 : 0x94;
+	int index = ((x >> 1) + md.gunLagH) % steps;
+	index += index < 0 ? steps : 0;
+	return (u32) (index < before ? index : (wide ? 0xe4 : 0xe9) + index - before);
+}
+
+static void gunTick(bool wide) {
+	for (int port = 0; port < 2; ++port) {
+		u8 device = md.ports[port].device;
+		int gun = device == MD_PAD_MENACER ? port : device == MD_PAD_JUSTIFIER ? port + 2 * md.justifierGun : -1;
+		if (gun < 0 || !md.gunOn[gun] || vcounter() != (u32) (md.gunY[gun] + md.gunLagV) || hcounter() != gunH(md.gunX[gun], wide)) {
+			continue;
+		}
+		if (md.ports[port].control & 0x80) {
+			v.irq.external.pending = 1;
+		}
+		if (v.io.counterLatch) {
+			v.state.counterLatchValue = liveCounters();
+		}
+	}
+}
+
 static inline void htick(bool wide) {
 	v.state.hcounter++;
 	if (wide) {
@@ -1235,6 +1262,9 @@ static inline void htick(bool wide) {
 		} else if (hcounter() == 0x94) {
 			v.state.hcounter = 0xe9;
 		}
+	}
+	if (md.ports[0].device >= MD_PAD_MENACER || md.ports[1].device >= MD_PAD_MENACER) {
+		gunTick(wide);
 	}
 	irqPoll();
 }
@@ -1627,6 +1657,10 @@ static u16 readCounters(void) {
 	if (v.io.counterLatch) {
 		return v.state.counterLatchValue;
 	}
+	return liveCounters();
+}
+
+static u16 liveCounters(void) {
 	u32 count = v.state.vcounter;
 	if (v.io.interlaceMode & 1) {
 		if (v.io.interlaceMode & 2) {
