@@ -9,6 +9,7 @@
 // RAWFRAME (one frame's canvas), REGION (NTSC-U, NTSC-J or PAL instead of the game's first choice), PAD (6:
 // six-button pads; mouse: a Mega Mouse in the first port; on a Master System paddle, sportspad, phaser,
 // mdpad, md6 or mouse there), BIOSROM (a Master System's or Game Gear's BIOS),
+// TAPE and TYPE=load (an SC-3000 tape, and LOAD typed),
 // NOHASH=1 (no hashes made, for timing)
 #include <ares/ares.hpp>
 #include <mia/mia.hpp>
@@ -107,6 +108,7 @@ struct Runner : ares::Platform {
   std::shared_ptr<mia::Pak> game;
   std::shared_ptr<mia::Pak> firmware;  //a Mega CD's BIOS and backup RAM
   std::shared_ptr<mia::Pak> compactDisc;  //the disc, when the game is a cartridge that uses the CD unit (DISC=path)
+  std::shared_ptr<mia::Pak> tape;  //the SC-3000's tape (TAPE=path)
   bool disc = false;
   std::shared_ptr<vfs::directory> system = std::make_shared<vfs::directory>();
   FILE* frameLog = nullptr;
@@ -120,6 +122,7 @@ struct Runner : ares::Platform {
   auto pak(ares::Node::Object node) -> std::shared_ptr<vfs::directory> override {
     if(node->name() == "Master System" || node->name() == "Game Gear" || node->name() == "Mega Drive" || node->name() == "SG-1000") return system;
     if(node->name() == "Mega CD Disc") return compactDisc ? compactDisc->pak : game->pak;
+    if(node->name() == "SC-3000 Tape") return tape ? tape->pak : std::shared_ptr<vfs::directory>{};
     if(node->name().endsWith("Cartridge")) return disc && !compactDisc ? std::shared_ptr<vfs::directory>{} : game->pak;
     return {};
   }
@@ -205,6 +208,21 @@ struct Runner : ares::Platform {
   auto key(const string& name) -> bool {
     if(!pressing) return false;
     unsigned phase = aresrunInputFrame % 240;
+    if(auto type = std::getenv("TYPE"); type && string{type} == "inp") {
+      //TYPE=inp: PRINT INP(221) and Return, which shows port B, the tape's line in its top bit
+      const char* keys[] = {"P", "R", "I", "N", "T", "SPC", "I", "N", "P", "8", "2", "2", "1", "9", "CR"};
+      for(u32 n : range(15)) {
+        bool shifted = n == 9 || n == 13;
+        if(phase >= 20 + n * 12 && phase < (shifted ? 26 : 24) + n * 12 && (name == keys[n] || (shifted && name == "SHF"))) return true;
+      }
+      return false;
+    }
+    if(auto type = std::getenv("TYPE"); type && string{type} == "load") {
+      //TYPE=load: LOAD and Return, for a tape
+      const char* load[] = {"L", "O", "A", "D", "CR"};
+      for(u32 n : range(5)) if(name == load[n] && phase >= 30 + n * 10 && phase < 34 + n * 10) return true;
+      return false;
+    }
     if(name == "SHF") return phase >= 190 && phase < 196;
     static const std::pair<unsigned, const char*> typed[] = {
       {30, "P"}, {40, "R"}, {50, "I"}, {60, "N"}, {70, "T"}, {80, "SPC"}, {90, "1"}, {100, "CR"},
@@ -291,6 +309,16 @@ auto nall::main(Arguments arguments) -> void {
       runner.system = runner.firmware->pak;
     }
     if(!ares::MasterSystem::load(root, {gg ? "[Sega] Game Gear (" : "[Sega] Master System (", region, ")"})) std::exit(1);
+  }
+  //TAPE=file: a .bit or .wav tape in the SC-3000's deck, playing from the start
+  if(auto path = std::getenv("TAPE"); path && sc) {
+    runner.tape = mia::Medium::create("SC-3000");
+    if(!runner.tape || runner.tape->load(path) != successful) { std::fprintf(stderr, "can't read the tape\n"); std::exit(1); }
+    auto tray = root->find<ares::Node::Port>("Tape Deck/Tray");
+    if(!tray) { std::fprintf(stderr, "no tape deck\n"); std::exit(1); }
+    auto deck = tray->allocate();
+    tray->connect();
+    if(auto tape = deck ? deck->cast<ares::Node::Tape>() : ares::Node::Tape{}) tape->play();
   }
   auto slot = root->find<ares::Node::Port>("Cartridge Slot");
   auto cartridge = slot->allocate();

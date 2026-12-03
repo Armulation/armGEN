@@ -9,7 +9,8 @@
 // chip's samples as 16-bit, in <prefix>.<chip>), INPUT=1 (buttons pressed on a schedule), RAWOUT and
 // RAWFRAME (one frame's canvas), REGION (NTSC-U, NTSC-J or PAL instead of the game's first choice),
 // PPMOUT (the last frame as a picture), NOHASH=1 (no hashes made, for timing), PAD (what is in the
-// controller ports: see below), BIOSROM (a Master System's or Game Gear's BIOS)
+// controller ports: see below), BIOSROM (a Master System's or Game Gear's BIOS), SAVEIN and SAVEOUT
+// (see saveIn), TAPE and TYPE (the SC-3000's: see sg1000)
 #include "../src/md/m32x.h"
 #include "../src/md/mcd.h"
 #include "../src/md/md.h"
@@ -28,6 +29,25 @@ static uint64_t psgSamples, opllSamples;
 static bool stereo;
 
 static bool noHash;
+
+// SAVEIN=file: a save file copied into the game's save memory once it is loaded. SAVEOUT=file: the save
+// memory written out after the last frame. (For a Mega CD, its backup RAM.)
+static void saveIn(u8* memory, size_t size) {
+	FILE* f = getenv("SAVEIN") && memory ? fopen(getenv("SAVEIN"), "rb") : NULL;
+	if (f) {
+		size_t got = fread(memory, 1, size, f);
+		(void) got;
+		fclose(f);
+	}
+}
+
+static void saveOut(const u8* memory, size_t size) {
+	FILE* f = getenv("SAVEOUT") && memory ? fopen(getenv("SAVEOUT"), "wb") : NULL;
+	if (f) {
+		fwrite(memory, 1, size, f);
+		fclose(f);
+	}
+}
 
 static uint64_t fnv(uint64_t hash, const void* data, size_t size) {
 	if (noHash) {
@@ -320,6 +340,9 @@ static int megaDrive(const char* path, uint64_t count, bool cd, bool m32) {
 	bool const pressing = getenv("INPUT") != NULL;
 	size_t const pixels = (size_t) MD_SCREEN_WIDTH * md.rows;
 	uint64_t videoHash = 0;
+	size_t saveSize;
+	u8* save = md.megaCD ? mdBackupRam(&saveSize) : mdSaveMemory(&saveSize);
+	saveIn(save, saveSize);
 	for (uint64_t frame = 0; frame < count; ++frame) {
 		// Start, A, Right, B and C, and Down in turn, every four seconds.
 		unsigned const phase = (unsigned) (frame % 240);
@@ -376,6 +399,7 @@ static int megaDrive(const char* path, uint64_t count, bool cd, bool m32) {
 			fclose(out);
 		}
 	}
+	saveOut(save, saveSize);
 	printf("frames=%llu video=%016llx audio=%016llx PSG=%llu YM2612=%llu", (unsigned long long) count, (unsigned long long) videoHash,
 	       (unsigned long long) audioHash, (unsigned long long) psgSamples, (unsigned long long) opnSamples);
 	if (cd) {
@@ -408,6 +432,27 @@ static bool keyHeld(const char* name, unsigned phase) {
 	if (!*name) {
 		return false;
 	}
+	if (getenv("TYPE") && !strcmp(getenv("TYPE"), "inp")) {
+		// TYPE=inp: PRINT INP(221) and Return, which shows port B, the tape's line in its top bit
+		static const char* const keys[] = {"P", "R", "I", "N", "T", "SPC", "I", "N", "P", "8", "2", "2", "1", "9", "CR"};
+		for (unsigned n = 0; n < 15; ++n) {
+			bool shifted = n == 9 || n == 13;
+			if (phase >= 20 + n * 12 && phase < (shifted ? 26 : 24) + n * 12 && (!strcmp(keys[n], name) || (shifted && !strcmp(name, "SHF")))) {
+				return true;
+			}
+		}
+		return false;
+	}
+	if (getenv("TYPE") && !strcmp(getenv("TYPE"), "load")) {
+		// TYPE=load: LOAD and Return, for a tape
+		static const char* const load[] = {"L", "O", "A", "D", "CR"};
+		for (unsigned n = 0; n < 5; ++n) {
+			if (!strcmp(load[n], name) && phase >= 30 + n * 10 && phase < 34 + n * 10) {
+				return true;
+			}
+		}
+		return false;
+	}
 	if (!strcmp(name, "SHF")) {
 		return phase >= 190 && phase < 196;
 	}
@@ -429,10 +474,25 @@ static int sg1000(const char* path, uint64_t count) {
 	size_t const size = fread(rom, 1, sizeof(rom), file);
 	fclose(file);
 	sg.psgSample = sgPsgSample;
+	// TAPE=file: a .bit or .wav tape in the SC-3000's deck, playing from the start.
+	if (getenv("TAPE")) {
+		FILE* f = fopen(getenv("TAPE"), "rb");
+		static u8 tape[64 << 20];
+		size_t got = f ? fread(tape, 1, sizeof(tape), f) : 0;
+		if (f) {
+			fclose(f);
+		}
+		size_t length = strlen(getenv("TAPE"));
+		if (!sgSetTape(tape, got, length > 4 && !strcmp(getenv("TAPE") + length - 4, ".wav"))) {
+			fprintf(stderr, "can't read the tape\n");
+			return 1;
+		}
+	}
 	if (!sgLoad(rom, size, getenv("REGION") && !strcmp(getenv("REGION"), "PAL") ? SG_PAL : SG_NTSC)) {
 		fprintf(stderr, "can't load the game\n");
 		return 1;
 	}
+	sgTapePlay(true);
 	static const char* const boards[] = { "Linear", "Taiwan-A", "Taiwan-B" };
 	printf("board=%s region=%s\n", boards[sg.cart.board], sg.region == SG_PAL ? "PAL" : "NTSC");
 	FILE* frameLog = getenv("FRAMELOG") ? fopen(getenv("FRAMELOG"), "w") : NULL;
@@ -572,6 +632,9 @@ int main(int argc, char** argv) {
 	uint64_t const count = strtoull(argv[3], NULL, 10);
 	size_t const pixels = (size_t) MS_SCREEN_WIDTH * (size_t) msScreenHeight();
 	uint64_t videoHash = 0;
+	size_t saveSize;
+	u8* save = msSaveMemory(&saveSize);
+	saveIn(save, saveSize);
 	for (uint64_t frame = 0; frame < count; ++frame) {
 		// Start (Pause on a Master System), 1, Right, 2 and Down in turn, every four seconds.
 		unsigned const phase = (unsigned) (frame % 240);
@@ -629,6 +692,7 @@ int main(int argc, char** argv) {
 			fclose(out);
 		}
 	}
+	saveOut(save, saveSize);
 	printf("frames=%llu video=%016llx audio=%016llx PSG=%llu", (unsigned long long) count, (unsigned long long) videoHash, (unsigned long long) audioHash,
 	       (unsigned long long) psgSamples);
 	if (ms.hasOpll) {

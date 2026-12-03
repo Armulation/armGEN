@@ -187,15 +187,16 @@ static void frame(void) {
 	// ares's screen clears a picture once it has been shown, so a frame is drawn on a blank one.
 	memset(sg.canvas, 0, sizeof(u32) * SG_SCREEN_WIDTH * SG_SCREEN_HEIGHT);
 	// As ares's scheduler does when it leaves for a frame: every clock back by the one furthest behind.
-	u64 reduce = sg.cpuThread.clock;
-	struct Thread* threads[3] = {&sg.cpuThread, &sg.vdpThread, &sg.psgThread};
-	for (u32 n = 0; n < 3; ++n) {
-		if (threads[n]->clock - n < reduce) {
-			reduce = threads[n]->clock - n;
+	u64 reduce = (u64) -1;
+	for (u32 n = 0; n < 4; ++n) {
+		if (sg.threads[n] && sg.threads[n]->clock - n < reduce) {
+			reduce = sg.threads[n]->clock - n;
 		}
 	}
-	for (u32 n = 0; n < 3; ++n) {
-		threads[n]->clock -= reduce;
+	for (u32 n = 0; n < 4; ++n) {
+		if (sg.threads[n]) {
+			sg.threads[n]->clock -= reduce;
+		}
 	}
 }
 

@@ -33,8 +33,13 @@ static void psgRun(void) {
 }
 
 // The Z80's clock moved on, and the others catch up, in the order ares's scheduler has them.
+static void tapeRun(void);
+
 static inline void cpuStep(u32 clocks) {
 	sg.cpuThread.clock += sg.cpuThread.scalar * clocks;
+	if (sg.tape.high && sg.tapeThread.clock < sg.cpuThread.clock) {
+		tapeRun();
+	}
 	if (sg.vdpThread.clock < sg.cpuThread.clock && sg.cpuThread.clock > sg.vdpHorizon) {
 		sgVdpRun();
 	}
@@ -176,7 +181,7 @@ static u8 ppiPortB(void) {
 	}
 	output |= 1 << 4;   // the cartridge's B11 isn't grounded
 	output |= 3 << 5;   // the printer: no fault, not busy
-	output &= 0x7f;     // the tape: no signal
+	output = (u8) ((output & 0x7f) | (sg.tape.playing && sg.tape.output) << 7);
 	return output;
 }
 
@@ -340,11 +345,20 @@ void sgPower(void) {
 	}
 	sg.psg.volume[15] = 0;
 
-	// Each part's clock starts at its place in ares's scheduler.
-	sg.cpuThread.clock = 0;
-	sg.vdpThread.clock = 1;
+	// Each part's clock starts at its place in ares's scheduler: the tape first, put in before the power came on.
+	memset(sg.threads, 0, sizeof(sg.threads));
+	u32 place = 0;
+	if (sg.tape.high) {
+		threadFrequency(&sg.tapeThread, sg.tape.frequency);
+		sg.threads[place++] = &sg.tapeThread;
+	}
+	sg.threads[place++] = &sg.cpuThread;
+	sg.threads[place++] = &sg.vdpThread;
+	sg.threads[place++] = &sg.psgThread;
+	for (u32 n = 0; n < place; ++n) {
+		sg.threads[n]->clock = n;
+	}
 	sg.vdpHorizon = 0;
-	sg.psgThread.clock = 2;
 }
 
 static const struct {
@@ -356,6 +370,108 @@ static const struct {
 };
 
 static int model = SG_SG1000;
+static u8* tapeHigh;
+static u32 tapeLength, tapeFrequency;
+
+// The tape (ares/sg/tape): a sample at a time while it plays, and nothing once it has run out.
+static void tapeRun(void) {
+	do {
+		sg.tape.output = 0;
+		if (sg.tape.playing) {
+			if (sg.tape.position >= sg.tape.length) {
+				sg.tape.playing = false;
+			} else {
+				sg.tape.output = sg.tape.high[sg.tape.position++];
+			}
+		}
+		sg.tapeThread.clock += sg.tapeThread.scalar;
+	} while (!(sg.cpuThread.clock < sg.tapeThread.clock));
+}
+
+void sgTapePlay(bool playing) {
+	sg.tape.playing = playing && sg.tape.high;
+}
+
+void sgTapeRewind(void) {
+	sg.tape.position = 0;
+}
+
+// A little-endian number of so many bytes.
+static u64 littleEndian(const u8* data, unsigned bytes) {
+	u64 value = 0;
+	for (unsigned n = 0; n < bytes; ++n) {
+		value |= (u64) data[n] << (n * 8);
+	}
+	return value;
+}
+
+bool sgSetTape(const u8* data, size_t size, bool wav) {
+	free(tapeHigh);
+	tapeHigh = NULL, tapeLength = 0;
+	if (!data) {
+		return true;
+	}
+	if (!wav) {
+		// mia's: a gap is 1/1200 s low; a 0 one cycle at 1200 Hz, a 1 two at 2400 (44100 samples a second)
+		u32 count = 0, half1200 = (u32) (0.5 + 44100.0 / 2400.0), half2400 = (u32) (0.5 + 44100.0 / 4800.0), gap = (u32) (0.5 + 44100.0 / 1200.0);
+		for (size_t n = 0; n < size; ++n) {
+			if (data[n] != ' ' && data[n] != '0' && data[n] != '1') {
+				return false;
+			}
+			count += data[n] == ' ' ? gap : data[n] == '0' ? 2 * half1200 : 4 * half2400;
+		}
+		tapeHigh = malloc(count ? count : 1);
+		bool level = false;
+		u32 at = 0;
+		for (size_t n = 0; n < size; ++n) {
+			u32 halves = data[n] == ' ' ? 0 : data[n] == '0' ? 2 : 4, each = data[n] == '0' ? half1200 : half2400;
+			if (!halves) {
+				memset(tapeHigh + at, 0, gap);
+				at += gap;
+				level = false;
+			}
+			for (u32 half = 0; half < halves; ++half) {
+				memset(tapeHigh + at, level, each);
+				at += each;
+				level = !level;
+			}
+		}
+		tapeLength = count, tapeFrequency = 44100;
+		return true;
+	}
+	// mia's, by nall's reader: the format chunk, then whatever follows the letters of "data" (looked for
+	// loosely), each sample all its channels read as one number; scaled to the bit depth's range.
+	if (size < 36 || memcmp(data, "RIFF", 4) || memcmp(data + 8, "WAVEfmt ", 8) || littleEndian(data + 16, 4) != 16 || littleEndian(data + 20, 2) != 1) {
+		return false;
+	}
+	u32 channels = (u32) littleEndian(data + 22, 2), frequency = (u32) littleEndian(data + 24, 4), bits = (u32) littleEndian(data + 34, 2);
+	size_t at = 36;
+	for (const char* letter = "data"; *letter; ++letter) {
+		while (at < size && data[at++] != *letter) {
+		}
+	}
+	if (at >= size || !channels || bits < 8) {
+		return false;
+	}
+	at += 4;
+	u32 width = bits / 8 * channels, count = (u32) ((size > at ? size - at : 0) / (bits / 8) / channels);
+	u64 range = bits >= 64 ? ~0ull : (1ull << bits) - 1, lowest = ~0ull, highest = 0;
+	for (u32 n = 0; n < count; ++n) {
+		u64 sample = littleEndian(data + at + (size_t) n * width, width) ^ (bits > 8 ? 1ull << (bits - 1) : 0);
+		lowest = sample < lowest ? sample : lowest;
+		highest = sample > highest ? sample : highest;
+	}
+	tapeHigh = malloc(count ? count : 1);
+	for (u32 n = 0; n < count; ++n) {
+		u64 sample = littleEndian(data + at + (size_t) n * width, width) ^ (bits > 8 ? 1ull << (bits - 1) : 0);
+		if (highest > lowest && range) {
+			sample = (sample - lowest) * range / (highest - lowest);
+		}
+		tapeHigh[n] = sample > range / 2;
+	}
+	tapeLength = count, tapeFrequency = frequency;
+	return true;
+}
 
 void sgSetModel(int which) {
 	model = which;
@@ -366,6 +482,11 @@ bool sgLoad(const u8* rom, size_t size, int region) {
 	sgUnload();
 	sg.psgSample = psgSample;
 	sg.model = (u8) model;
+	if (tapeHigh && model == SG_SC3000) {
+		sg.tape.high = malloc(tapeLength ? tapeLength : 1);
+		memcpy(sg.tape.high, tapeHigh, tapeLength);
+		sg.tape.length = tapeLength, sg.tape.frequency = tapeFrequency;
+	}
 	if (!size) {
 		return false;
 	}
@@ -400,6 +521,7 @@ bool sgLoad(const u8* rom, size_t size, int region) {
 }
 
 void sgUnload(void) {
+	free(sg.tape.high);
 	free(sg.cart.rom);
 	free(sg.cart.ram);
 	free(sg.canvas);

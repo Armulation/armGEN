@@ -62,6 +62,9 @@ struct Sg {
 	u8 region, model;
 	double colorburst;
 	struct Thread cpuThread, vdpThread, psgThread;
+	struct Thread tapeThread;  // the SC-3000's tape, at its own rate
+	// Every part that keeps time, at its place in ares's scheduler (NULL where there is none).
+	struct Thread* threads[4];
 	// The clock past which the VDP, left behind the Z80 while nothing could see it, has to be run (vdp.c).
 	u64 vdpHorizon;
 
@@ -97,6 +100,13 @@ struct Sg {
 		u8 portA, portB, portC;
 		u8 inputSelect;
 	} ppi;
+	// The SC-3000's tape: whether each of its samples is high, how many there are and which plays next,
+	// and whether it is playing.
+	struct {
+		u8* high;
+		u32 length, position, frequency;
+		bool playing, output;
+	} tape;
 
 	// The picture, 284 by 243, each dot one of the TMS9918's sixteen colours (see sgColor).
 	u32* canvas;
@@ -111,6 +121,12 @@ extern struct Sg sg;
 bool sgLoad(const u8* rom, size_t size, int region);
 // The machine games loaded from now on run on (SG_SG1000 or SG_SC3000).
 void sgSetModel(int model);
+// A tape in the SC-3000's deck for games loaded from now on, as ares's mia reads one: a .bit file (bits
+// as the characters 0 and 1, and gaps as spaces) or a .wav file. False if it isn't one; NULL: no tape.
+bool sgSetTape(const u8* data, size_t size, bool wav);
+// The deck's buttons: playing or stopped, and back to the start.
+void sgTapePlay(bool playing);
+void sgTapeRewind(void);
 // The SC-3000 key at a row and column of its keyboard, by ares's names for them ("" where there is none).
 const char* sgKeyName(unsigned row, unsigned column);
 void sgUnload(void);
