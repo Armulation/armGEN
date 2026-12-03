@@ -787,6 +787,7 @@ enum {
 	DEVICE_MS_MD6 = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 4),
 	DEVICE_TEAM_PLAYER = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 5),
 	DEVICE_4WAY_PLAY = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 6),
+	DEVICE_MASTER_TAP = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 7),
 	DEVICE_MOUSE = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_MOUSE, 0),
 	DEVICE_PADDLE = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 0),
 	DEVICE_SPORTS_PAD = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 1),
@@ -822,6 +823,7 @@ static int deviceFor(unsigned port) {
 	case DEVICE_PADDLE: return MS_DEVICE_PADDLE;
 	case DEVICE_SPORTS_PAD: return MS_DEVICE_SPORTS_PAD;
 	case DEVICE_PHASER: return MS_DEVICE_LIGHT_PHASER;
+	case DEVICE_MASTER_TAP: return MS_DEVICE_MASTER_TAP;
 	}
 	return port == 0 && gamePaddle ? MS_DEVICE_PADDLE : port == 0 && gameSportsPad ? MS_DEVICE_SPORTS_PAD : MS_DEVICE_GAMEPAD;
 }
@@ -962,14 +964,14 @@ static void readMdPorts(void) {
 	}
 }
 
-static void readMsPort(unsigned port) {
+static void readMsPort(unsigned port, unsigned player) {
 	u32 pad = 0;
-	pad |= held(port, RETRO_DEVICE_ID_JOYPAD_UP) ? MS_UP : 0;
-	pad |= held(port, RETRO_DEVICE_ID_JOYPAD_DOWN) ? MS_DOWN : 0;
-	pad |= held(port, RETRO_DEVICE_ID_JOYPAD_LEFT) ? MS_LEFT : 0;
-	pad |= held(port, RETRO_DEVICE_ID_JOYPAD_RIGHT) ? MS_RIGHT : 0;
-	pad |= held(port, RETRO_DEVICE_ID_JOYPAD_B) ? MS_1 : 0;
-	pad |= held(port, RETRO_DEVICE_ID_JOYPAD_A) ? MS_2 : 0;
+	pad |= held(player, RETRO_DEVICE_ID_JOYPAD_UP) ? MS_UP : 0;
+	pad |= held(player, RETRO_DEVICE_ID_JOYPAD_DOWN) ? MS_DOWN : 0;
+	pad |= held(player, RETRO_DEVICE_ID_JOYPAD_LEFT) ? MS_LEFT : 0;
+	pad |= held(player, RETRO_DEVICE_ID_JOYPAD_RIGHT) ? MS_RIGHT : 0;
+	pad |= held(player, RETRO_DEVICE_ID_JOYPAD_B) ? MS_1 : 0;
+	pad |= held(player, RETRO_DEVICE_ID_JOYPAD_A) ? MS_2 : 0;
 	ms.axisX[port] = ms.axisY[port] = 0;
 	switch (plugged[port]) {
 	case MS_DEVICE_MD_CONTROL_PAD:
@@ -983,39 +985,39 @@ static void readMsPort(unsigned port) {
 	case MS_DEVICE_MOUSE: {
 		i32 x, y;
 		bool left, right, middle;
-		mouseInput(port, &x, &y, &left, &right, &middle);
+		mouseInput(player, &x, &y, &left, &right, &middle);
 		ms.axisX[port] = x, ms.axisY[port] = y;
-		pad = (left ? MS_1 : 0) | (right ? MS_2 : 0) | (middle ? MS_MIDDLE : 0) | (held(port, RETRO_DEVICE_ID_JOYPAD_START) ? MS_MD_START : 0);
+		pad = (left ? MS_1 : 0) | (right ? MS_2 : 0) | (middle ? MS_MIDDLE : 0) | (held(player, RETRO_DEVICE_ID_JOYPAD_START) ? MS_MD_START : 0);
 		break;
 	}
 	case MS_DEVICE_PADDLE: {
 		// The stick turns it (or the D-pad, or the mouse); its button is 1, or the mouse's left button.
-		double turn = stick(port, RETRO_DEVICE_ID_ANALOG_X) / 32768.0;
+		double turn = stick(player, RETRO_DEVICE_ID_ANALOG_X) / 32768.0;
 		turn += (pad & MS_RIGHT ? 1 : 0) - (pad & MS_LEFT ? 1 : 0);
-		i32 x = inputState(port, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_X);
+		i32 x = inputState(player, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_X);
 		paddlePosition[port] += (turn * 1024 + x * 256) * paddleSpeed;
 		paddlePosition[port] = clampAxis(paddlePosition[port], 32767);
 		ms.axisX[port] = (i32) paddlePosition[port];
 		pad &= MS_1;
-		pad |= inputState(port, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_LEFT) ? MS_1 : 0;
+		pad |= inputState(player, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_LEFT) ? MS_1 : 0;
 		break;
 	}
 	case MS_DEVICE_SPORTS_PAD: {
 		// The stick rolls the ball (or the D-pad, or the mouse); its buttons are 1 and 2.
-		double x = stick(port, RETRO_DEVICE_ID_ANALOG_X) / 32768.0 * 60, y = stick(port, RETRO_DEVICE_ID_ANALOG_Y) / 32768.0 * 60;
+		double x = stick(player, RETRO_DEVICE_ID_ANALOG_X) / 32768.0 * 60, y = stick(player, RETRO_DEVICE_ID_ANALOG_Y) / 32768.0 * 60;
 		x += (pad & MS_RIGHT ? 30 : 0) - (pad & MS_LEFT ? 30 : 0);
 		y += (pad & MS_DOWN ? 30 : 0) - (pad & MS_UP ? 30 : 0);
-		x += inputState(port, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_X);
-		y += inputState(port, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_Y);
+		x += inputState(player, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_X);
+		y += inputState(player, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_Y);
 		ms.axisX[port] = clampAxis(x * paddleSpeed, 60), ms.axisY[port] = clampAxis(y * paddleSpeed, 60);
 		pad &= MS_1 | MS_2;
 		break;
 	}
 	case MS_DEVICE_LIGHT_PHASER: {
-		bool offscreen = inputState(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN) != 0;
-		pad = inputState(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_TRIGGER) ? MS_1 : 0;
-		int x = inputState(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X) + 32768;
-		int y = inputState(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y) + 32768;
+		bool offscreen = inputState(player, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN) != 0;
+		pad = inputState(player, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_TRIGGER) ? MS_1 : 0;
+		int x = inputState(player, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X) + 32768;
+		int y = inputState(player, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y) + 32768;
 		aimX[port] = offscreen ? -1 : x, aimY[port] = offscreen ? -1 : y;
 		// the screen's point on the canvas, and on the picture as the VDP counts it
 		ms.gunOn[port] = !offscreen;
@@ -1025,7 +1027,7 @@ static void readMsPort(unsigned port) {
 	}
 	}
 	if (systemKind == SYSTEM_GG && port == 0) {
-		pad |= held(port, RETRO_DEVICE_ID_JOYPAD_START) ? MS_START : 0;
+		pad |= held(player, RETRO_DEVICE_ID_JOYPAD_START) ? MS_START : 0;
 	}
 	ms.pad[port] = pad;
 }
@@ -1038,6 +1040,7 @@ static void readPads(void) {
 	if (megaDrive()) {
 		readMdPorts();
 	}
+	unsigned msPlayer = 0;  // the frontend's players in turn: four for a Master Tap
 	for (unsigned port = 0; port < 2; ++port) {
 		if (megaDrive()) {
 			continue;
@@ -1050,8 +1053,20 @@ static void readPads(void) {
 			pad |= held(port, RETRO_DEVICE_ID_JOYPAD_B) ? SG_1 : 0;
 			pad |= held(port, RETRO_DEVICE_ID_JOYPAD_A) ? SG_2 : 0;
 			sg.pads[port] = pad;
+		} else if (plugged[port] == MS_DEVICE_MASTER_TAP) {
+			for (int n = 0; n < 4; ++n) {
+				u32 pad = 0;
+				pad |= held(msPlayer, RETRO_DEVICE_ID_JOYPAD_UP) ? MS_UP : 0;
+				pad |= held(msPlayer, RETRO_DEVICE_ID_JOYPAD_DOWN) ? MS_DOWN : 0;
+				pad |= held(msPlayer, RETRO_DEVICE_ID_JOYPAD_LEFT) ? MS_LEFT : 0;
+				pad |= held(msPlayer, RETRO_DEVICE_ID_JOYPAD_RIGHT) ? MS_RIGHT : 0;
+				pad |= held(msPlayer, RETRO_DEVICE_ID_JOYPAD_B) ? MS_1 : 0;
+				pad |= held(msPlayer, RETRO_DEVICE_ID_JOYPAD_A) ? MS_2 : 0;
+				ms.tapPad[port][n] = pad;
+				++msPlayer;
+			}
 		} else {
-			readMsPort(port);
+			readMsPort(port, msPlayer++);
 		}
 	}
 	if (systemKind == SYSTEM_SC) {
@@ -1134,6 +1149,7 @@ static void giveControllerInfo(void) {
 		{ "Mega Drive 3-Button Pad", DEVICE_MS_MD3 },
 		{ "Mega Drive 6-Button Pad", DEVICE_MS_MD6 },
 		{ "Mega Mouse", DEVICE_MOUSE },
+		{ "Master Tap", DEVICE_MASTER_TAP },
 		{ "None", RETRO_DEVICE_NONE },
 	};
 	static const struct retro_controller_description padOnly[] = {
@@ -1148,8 +1164,15 @@ static void giveControllerInfo(void) {
 		ports[0] = ports[1] = (struct retro_controller_info) {mdDevices, 9};
 		ports[8] = (struct retro_controller_info) {NULL, 0};
 	} else {
-		ports[0] = ports[1] = systemKind == SYSTEM_MS ? (struct retro_controller_info) {msDevices, 9} : (struct retro_controller_info) {padOnly, 1};
+		ports[0] = ports[1] = systemKind == SYSTEM_MS ? (struct retro_controller_info) {msDevices, 10} : (struct retro_controller_info) {padOnly, 1};
 		ports[2] = (struct retro_controller_info) {NULL, 0};
+		if (systemKind == SYSTEM_MS) {
+			// players 3 to 8, on a Master Tap
+			for (int n = 2; n < 8; ++n) {
+				ports[n] = (struct retro_controller_info) {padOnly, 1};
+			}
+			ports[8] = (struct retro_controller_info) {NULL, 0};
+		}
 	}
 	environment(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, ports);
 }

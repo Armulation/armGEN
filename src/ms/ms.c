@@ -141,6 +141,9 @@ static u8 deviceRead(int n) {
 	switch (ms.device[n].type) {
 	case MS_DEVICE_GAMEPAD:
 		return gamepadRead(n);
+	case MS_DEVICE_MASTER_TAP:
+		held = ms.tapPad[n][ms.device[n].index & 3];
+		return (u8) ((!(held & MS_UP)) | (!(held & MS_DOWN)) << 1 | (!(held & MS_LEFT)) << 2 | (!(held & MS_RIGHT)) << 3 | (!(held & MS_1)) << 4 | (!(held & MS_2)) << 5 | 1 << 6);
 	case MS_DEVICE_LIGHT_PHASER: {
 		// The trigger, and TH low while the beam is near where it points (not in ares, whose phaser sees
 		// nothing): the VDP latches the H counter as the light first reaches it.
@@ -201,6 +204,12 @@ static u8 deviceRead(int n) {
 
 static void deviceWrite(int n, u8 data) {
 	switch (ms.device[n].type) {
+	case MS_DEVICE_MASTER_TAP:
+		if (ms.device[n].th && !BIT(data, 3)) {
+			ms.device[n].index = (ms.device[n].index + 1) & 3;
+		}
+		ms.device[n].th = BIT(data, 3);
+		return;
 	case MS_DEVICE_SPORTS_PAD:
 		// TH low for 60 us starts the four nibbles over; each edge of TH moves on to the next.
 		if (ms.device[n].th && !BIT(data, 3)) {

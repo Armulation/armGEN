@@ -28,6 +28,7 @@ enum { MS_A = 1 << 8, MS_C = 1 << 9, MS_X = 1 << 10, MS_Y = 1 << 11, MS_Z = 1 <<
 enum {
 	MS_DEVICE_NONE, MS_DEVICE_GAMEPAD, MS_DEVICE_LIGHT_PHASER, MS_DEVICE_PADDLE, MS_DEVICE_SPORTS_PAD,
 	MS_DEVICE_MD_CONTROL_PAD, MS_DEVICE_MD_FIGHTING_PAD, MS_DEVICE_MOUSE,
+	MS_DEVICE_MASTER_TAP,  // a homebrew adapter for four pads (not in ares)
 };
 enum { MS_SCREEN_WIDTH = 284, MS_SCREEN_HEIGHT_NTSC = 243, MS_SCREEN_HEIGHT_PAL = 288 };
 
@@ -169,6 +170,8 @@ struct Ms {
 	// Without it the phaser sees no light, as ares's does.
 	i16 gunX[2], gunY[2];
 	u8 gunOn[2], gunLatched[2];
+	// The pads in a Master Tap, which reads the one its count (moved on by each fall of TH) is at.
+	u32 tapPad[2][4];
 	// The 3-D glasses' shutters as last set ($fff8-$fffb, bit 0: which eye is open), with bit 7 once a
 	// game has set them. For the frontend; nothing else reads it.
 	u8 glasses;

@@ -15,7 +15,7 @@
 //          [--state-check a b]
 //          [--input file] [--system dir]
 //          [--option key=value]... [--cheat code]...
-//          [--device port id]... [--disc frame index]... [--unload]
+//          [--device port id]... [--devices-first] [--disc frame index]... [--unload]
 // Runs a game in any libretro core, headless, and writes its frames as pictures: the reference
 // emulators' side of the comparisons. The input file's lines are "frame port bits" with bits a
 // hex mask of libretro's joypad buttons (bit 0 B, 2 Select, 3 Start, 4 Up, 5 Down, 6 Left,
@@ -50,6 +50,7 @@ static long discFrames[8];
 static unsigned discIndices[8];
 static int discSwapCount;
 static bool unload;
+static bool devicesFirst;  // the devices plugged in before the game loads, not after
 
 static bool environment(unsigned cmd, void* data) {
 	switch (cmd) {
@@ -195,6 +196,8 @@ int main(int argc, char** argv) {
 		} else if (!strcmp(argv[i], "--device") && i + 2 < argc && deviceCount < 4) {
 			devices[deviceCount][0] = (unsigned) atoi(argv[++i]);
 			devices[deviceCount++][1] = (unsigned) strtoul(argv[++i], NULL, 0);
+		} else if (!strcmp(argv[i], "--devices-first")) {
+			devicesFirst = true;
 		} else if (!strcmp(argv[i], "--unload")) {
 			unload = true;
 		} else if (!strcmp(argv[i], "--disc") && i + 2 < argc && discSwapCount < 8) {
@@ -251,6 +254,13 @@ int main(int argc, char** argv) {
 	fclose(f);
 	if (!system.need_fullpath) {
 		game.data = data;
+	}
+	if (devicesFirst && deviceCount) {
+		SYMBOL(retro_set_controller_port_device)
+		for (int i = 0; i < deviceCount; i++) {
+			p_retro_set_controller_port_device(devices[i][0], devices[i][1]);
+		}
+		deviceCount = 0;
 	}
 	if (!p_retro_load_game(&game)) {
 		fprintf(stderr, "%s: the core didn't load it\n", argv[2]);
