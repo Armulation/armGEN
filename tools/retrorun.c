@@ -15,7 +15,7 @@
 //          [--state-check a b]
 //          [--input file] [--system dir]
 //          [--option key=value]... [--cheat code]...
-//          [--device port id]...
+//          [--device port id]... [--disc frame index]... [--unload]
 // Runs a game in any libretro core, headless, and writes its frames as pictures: the reference
 // emulators' side of the comparisons. The input file's lines are "frame port bits" with bits a
 // hex mask of libretro's joypad buttons (bit 0 B, 2 Select, 3 Start, 4 Up, 5 Down, 6 Left,
@@ -35,9 +35,20 @@ static const char* options[64][2];
 static int optionCount;
 
 static void logger(enum retro_log_level level, const char* fmt, ...) {
-	(void) level;
-	(void) fmt;
+	if (level < RETRO_LOG_WARN) {
+		return;
+	}
+	va_list args;
+	va_start(args, fmt);
+	vfprintf(stderr, fmt, args);
+	va_end(args);
 }
+
+static struct retro_disk_control_ext_callback discControl;
+static long discFrames[8];
+static unsigned discIndices[8];
+static int discSwapCount;
+static bool unload;
 
 static bool environment(unsigned cmd, void* data) {
 	switch (cmd) {
@@ -47,6 +58,9 @@ static bool environment(unsigned cmd, void* data) {
 	case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
 	case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
 		*(const char**) data = systemDir;
+		return true;
+	case RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE:
+		discControl = *(const struct retro_disk_control_ext_callback*) data;
 		return true;
 	case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
 		((struct retro_log_callback*) data)->log = logger;
@@ -166,6 +180,11 @@ int main(int argc, char** argv) {
 		} else if (!strcmp(argv[i], "--device") && i + 2 < argc && deviceCount < 4) {
 			devices[deviceCount][0] = (unsigned) atoi(argv[++i]);
 			devices[deviceCount++][1] = (unsigned) strtoul(argv[++i], NULL, 0);
+		} else if (!strcmp(argv[i], "--unload")) {
+			unload = true;
+		} else if (!strcmp(argv[i], "--disc") && i + 2 < argc && discSwapCount < 8) {
+			discFrames[discSwapCount] = atol(argv[++i]);
+			discIndices[discSwapCount++] = (unsigned) atoi(argv[++i]);
 		} else if (!strcmp(argv[i], "--cheat") && i + 1 < argc && cheatCount < 16) {
 			cheatCodes[cheatCount++] = argv[++i];
 		} else if (!strcmp(argv[i], "--option") && i + 1 < argc && optionCount < 64) {
@@ -309,6 +328,15 @@ int main(int argc, char** argv) {
 				sticks[events[i].port][1] = events[i].y;
 			}
 		}
+		// --disc: the tray opened at that frame, the disc changed, and the tray closed a second later
+		for (int i = 0; i < discSwapCount && discControl.set_eject_state; i++) {
+			if (discFrames[i] == n) {
+				discControl.set_eject_state(true);
+				discControl.set_image_index(discIndices[i]);
+			} else if (discFrames[i] + 60 == n) {
+				discControl.set_eject_state(false);
+			}
+		}
 		p_retro_run();
 		if (frame && ((every && (n + 1) % every == 0) || (n + 1 >= from && n + 1 <= to))) {
 			char path[1024];
@@ -324,6 +352,10 @@ int main(int argc, char** argv) {
 	}
 	printf("%s %ux%u\n", system.library_name, width, height);
 	fflush(stdout);
-	// Cores' shutdowns are not this tool's business
+	// Cores' shutdowns are not this tool's business, unless asked for (what the core writes as a game ends)
+	if (unload) {
+		SYMBOL(retro_unload_game)
+		p_retro_unload_game();
+	}
 	_exit(0);
 }

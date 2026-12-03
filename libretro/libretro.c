@@ -12,12 +12,16 @@
 #include "ms/ms.h"
 #include "sg/sg.h"
 
+#include "composite.h"
+
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
+#include <time.h>
 
 // The libretro core: a game for any of the systems, its controllers, the picture as ares shows it and
 // the chips' sound mixed at one rate.
@@ -34,6 +38,10 @@ static int systemKind;
 static bool loaded;
 static struct Disc* disc;
 static char gamePath[4096];
+
+static bool megaDrive(void) {
+	return systemKind == SYSTEM_MD || systemKind == SYSTEM_MCD || systemKind == SYSTEM_32X;
+}
 
 // Why a game didn't load, in the log and on screen.
 static void loadError(const char* format, ...) {
@@ -58,8 +66,9 @@ static u8* readFile(const char* path, size_t* size) {
 	if (!fseek(f, 0, SEEK_END)) {
 		long length = ftell(f);
 		rewind(f);
-		if (length > 0 && (data = malloc((size_t) length))) {
+		if (length > 0 && (data = malloc((size_t) length + 1))) {
 			*size = fread(data, 1, (size_t) length, f);
+			data[*size] = 0;  // text files end there
 		}
 	}
 	fclose(f);
@@ -99,6 +108,11 @@ static bool sibling(const char* path, const char* extension, char* out, size_t s
 
 // Options.
 
+#define PERCENTS { { "100%", NULL }, { "0%", NULL }, { "25%", NULL }, { "50%", NULL }, { "75%", NULL }, { "125%", NULL }, { "150%", NULL }, { "200%", NULL }, { NULL, NULL } }
+#define CHANNEL_PERCENTS { { "100%", NULL }, { "0%", NULL }, { "10%", NULL }, { "20%", NULL }, { "30%", NULL }, { "40%", NULL }, { "50%", NULL }, { "60%", NULL }, { "70%", NULL }, { "80%", NULL }, { "90%", NULL }, { NULL, NULL } }
+#define CHANNEL(key, label, category) { key, label, NULL, "This channel's volume.", NULL, category, CHANNEL_PERCENTS, "100%" }
+#define FILTER_STEPS { { "60%", NULL }, { "5%", NULL }, { "10%", NULL }, { "15%", NULL }, { "20%", NULL }, { "25%", NULL }, { "30%", NULL }, { "35%", NULL }, { "40%", NULL }, { "45%", NULL }, { "50%", NULL }, { "55%", NULL }, { "65%", NULL }, { "70%", NULL }, { "75%", NULL }, { "80%", NULL }, { "85%", NULL }, { "90%", NULL }, { "95%", NULL }, { NULL, NULL } }
+
 static struct retro_core_option_v2_definition optionDefinitions[] = {
 	{ "armgen_region", "Region", NULL,
 		"The console's region: NTSC-U and NTSC-J at 60 frames a second, PAL at 50. Auto follows the game. "
@@ -108,39 +122,87 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"The console Master System games run on. The Mark III and first Master System have the first VDP, "
 		"with its quirks. Changing it restarts the game.",
 		NULL, "system", { { "Master System", NULL }, { "Master System II", NULL }, { "Mark III", NULL }, { NULL, NULL } }, "Master System" },
-	{ "armgen_bios", "Boot ROM", NULL,
-		"The Master System's or Game Gear's BIOS (bios_U.sms, bios_E.sms or bios_J.sms by region, bios.gg) "
-		"and the Mega Drive's TMSS (bios_MD.bin) from the system folder, run before the game. Changing it "
-		"restarts the game.",
+	{ "armgen_bios", "Master System and Game Gear BIOS", NULL,
+		"The console's own startup from the system folder (bios_U.sms, bios_E.sms or bios_J.sms by region, "
+		"bios.sms, bios.gg) before the game. Changing it restarts the game.",
 		NULL, "system", { { "Off", NULL }, { "On", NULL }, { NULL, NULL } }, "Off" },
-	{ "armgen_six_button", "Six-Button Pads", NULL,
-		"The Mega Drive's six-button pads in both ports, which a few games need and a few don't work with. "
-		"Changing it restarts the game.",
-		NULL, "input", { { "On", NULL }, { "Off", NULL }, { NULL, NULL } }, "On" },
+	{ "armgen_tmss", "Mega Drive TMSS", NULL,
+		"A later Mega Drive's startup screen (bios_MD.bin from the system folder) before the game, as the "
+		"consoles that check for the licence show it. Changing it restarts the game.",
+		NULL, "system", { { "Off", NULL }, { "On", NULL }, { NULL, NULL } }, "Off" },
+	{ "armgen_cd_bram", "Mega CD Backup RAM", NULL,
+		"The Mega CD's own save memory kept for each game, or one for each BIOS region shared by every "
+		"game (scd_U.brm, scd_E.brm or scd_J.brm in the save folder), as the console has it. Changing it "
+		"restarts the game.",
+		NULL, "system", { { "Per game", NULL }, { "Per BIOS", NULL }, { NULL, NULL } }, "Per game" },
 	{ "armgen_borders", "Borders", NULL,
-		"The border round the picture, as a TV showed some of it.",
-		NULL, "video", { { "Hidden", NULL }, { "Shown", NULL }, { NULL, NULL } }, "Hidden" },
+		"The border round the picture, as a TV showed some of it: all of it, or only above and below or at "
+		"the sides.",
+		NULL, "video", { { "Hidden", NULL }, { "Top and bottom", NULL }, { "Sides", NULL }, { "Shown", NULL }, { NULL, NULL } }, "Hidden" },
+	{ "armgen_left_bar", "Master System Left Bar", NULL,
+		"The blank column many Master System games leave on the left when they scroll, hidden, or both "
+		"sides cut to keep the picture centred.",
+		NULL, "video", { { "Shown", NULL }, { "Left", "Hidden" }, { "Both sides", "Hidden, both sides" }, { NULL, NULL } }, "Shown" },
+	{ "armgen_gg_extended", "Game Gear Wider Screen", NULL,
+		"The Game Gear's whole picture, 256 by 192, of which its screen shows the middle.",
+		NULL, "video", { { "Off", NULL }, { "On", NULL }, { NULL, NULL } }, "Off" },
 	{ "armgen_aspect", "Aspect Ratio", NULL,
 		"The console's own pixel shape, 4:3 as a TV showed it, or square pixels.",
 		NULL, "video", { { "Pixel shape", "Console pixels" }, { "4:3", NULL }, { "1:1", "Square pixels" }, { NULL, NULL } }, "Pixel shape" },
+	{ "armgen_lcd_ghosting", "LCD Ghosting", NULL,
+		"Each frame blended with the one before, as the Game Gear's and Nomad's slow screens showed them.",
+		NULL, "video", { { "Off", NULL }, { "On", NULL }, { NULL, NULL } }, "Off" },
+	{ "armgen_ntsc_filter", "NTSC Filter", NULL,
+		"The picture as a TV made it from the console's composite or S-Video signal: colours bleeding "
+		"into each other, which some games' dithering counts on.",
+		NULL, "video", { { "Off", NULL }, { "Composite", NULL }, { "S-Video", NULL }, { NULL, NULL } }, "Off" },
 	{ "armgen_interlace", "Interlace Mode 2", NULL,
 		"The Mega Drive's double-resolution interlaced mode: both fields woven together, or the one drawn last.",
 		NULL, "video", { { "Double field", NULL }, { "Single field", NULL }, { NULL, NULL } }, "Double field" },
-	{ "armgen_psg_volume", "PSG Volume", NULL, "The SN76489's volume.",
-		NULL, "audio", { { "100%", NULL }, { "0%", NULL }, { "25%", NULL }, { "50%", NULL }, { "75%", NULL }, { "125%", NULL }, { "150%", NULL }, { "200%", NULL }, { NULL, NULL } }, "100%" },
-	{ "armgen_fm_volume", "FM Volume", NULL, "The YM2612's (or the Master System's YM2413's) volume.",
-		NULL, "audio", { { "100%", NULL }, { "0%", NULL }, { "25%", NULL }, { "50%", NULL }, { "75%", NULL }, { "125%", NULL }, { "150%", NULL }, { "200%", NULL }, { NULL, NULL } }, "100%" },
-	{ "armgen_cd_volume", "CD Volume", NULL, "The Mega CD's PCM chip and its CD audio, and an MD+ game's tracks.",
-		NULL, "audio", { { "100%", NULL }, { "0%", NULL }, { "25%", NULL }, { "50%", NULL }, { "75%", NULL }, { "125%", NULL }, { "150%", NULL }, { "200%", NULL }, { NULL, NULL } }, "100%" },
-	{ "armgen_pwm_volume", "PWM Volume", NULL, "The 32X's sound.",
-		NULL, "audio", { { "100%", NULL }, { "0%", NULL }, { "25%", NULL }, { "50%", NULL }, { "75%", NULL }, { "125%", NULL }, { "150%", NULL }, { "200%", NULL }, { NULL, NULL } }, "100%" },
+	{ "armgen_psg_volume", "PSG Volume", NULL, "The SN76489's volume.", NULL, "audio", PERCENTS, "100%" },
+	{ "armgen_fm_volume", "FM Volume", NULL, "The YM2612's (or the Master System's YM2413's) volume.", NULL, "audio", PERCENTS, "100%" },
+	{ "armgen_cd_volume", "CD Volume", NULL, "The Mega CD's PCM chip and its CD audio, and an MD+ game's tracks.", NULL, "audio", PERCENTS, "100%" },
+	{ "armgen_pwm_volume", "PWM Volume", NULL, "The 32X's sound.", NULL, "audio", PERCENTS, "100%" },
+	{ "armgen_audio_filter", "Audio Filter", NULL,
+		"A low-pass filter that softens the chips' sharp edges, or an equaliser of three bands.",
+		NULL, "audio", { { "Off", NULL }, { "Low-pass", NULL }, { "EQ", NULL }, { NULL, NULL } }, "Off" },
+	{ "armgen_lowpass", "Low-Pass Strength", NULL, "How much the low-pass filter softens.", NULL, "audio", FILTER_STEPS, "60%" },
+	{ "armgen_eq_low", "EQ Low", NULL, "The equaliser's bass.", NULL, "audio", CHANNEL_PERCENTS, "100%" },
+	{ "armgen_eq_mid", "EQ Mid", NULL, "The equaliser's middle.", NULL, "audio", CHANNEL_PERCENTS, "100%" },
+	{ "armgen_eq_high", "EQ High", NULL, "The equaliser's treble.", NULL, "audio", CHANNEL_PERCENTS, "100%" },
+	{ "armgen_mono", "Mono", NULL, "Both speakers the same.", NULL, "audio", { { "Off", NULL }, { "On", NULL }, { NULL, NULL } }, "Off" },
+	{ "armgen_vgm", "VGM Log", NULL,
+		"The music recorded as the game writes it to the PSG, YM2612 and YM2413, into a .vgm file in the save "
+		"folder (named for the game and the time it starts), until this is turned Off again.",
+		NULL, "audio", { { "Off", NULL }, { "On", NULL }, { NULL, NULL } }, "Off" },
+	CHANNEL("armgen_psg_0", "PSG Tone 1", "channels"), CHANNEL("armgen_psg_1", "PSG Tone 2", "channels"),
+	CHANNEL("armgen_psg_2", "PSG Tone 3", "channels"), CHANNEL("armgen_psg_3", "PSG Noise", "channels"),
+	CHANNEL("armgen_fm_0", "YM2612 Channel 1", "channels"), CHANNEL("armgen_fm_1", "YM2612 Channel 2", "channels"),
+	CHANNEL("armgen_fm_2", "YM2612 Channel 3", "channels"), CHANNEL("armgen_fm_3", "YM2612 Channel 4", "channels"),
+	CHANNEL("armgen_fm_4", "YM2612 Channel 5", "channels"), CHANNEL("armgen_fm_5", "YM2612 Channel 6 (and samples)", "channels"),
+	CHANNEL("armgen_opll_0", "YM2413 Channel 1", "channels"), CHANNEL("armgen_opll_1", "YM2413 Channel 2", "channels"),
+	CHANNEL("armgen_opll_2", "YM2413 Channel 3", "channels"), CHANNEL("armgen_opll_3", "YM2413 Channel 4", "channels"),
+	CHANNEL("armgen_opll_4", "YM2413 Channel 5", "channels"), CHANNEL("armgen_opll_5", "YM2413 Channel 6", "channels"),
+	CHANNEL("armgen_opll_6", "YM2413 Channel 7 (or bass drum)", "channels"), CHANNEL("armgen_opll_7", "YM2413 Channel 8 (or hi-hat and snare)", "channels"),
+	CHANNEL("armgen_opll_8", "YM2413 Channel 9 (or tom and cymbal)", "channels"),
+	{ "armgen_pad", "Mega Drive Pads", NULL,
+		"The pads in both ports when the frontend asks for a plain one: six buttons, or three, which a few "
+		"games need.",
+		NULL, "input", { { "6-Button", NULL }, { "3-Button", NULL }, { NULL, NULL } }, "6-Button" },
+	{ "armgen_mouse_invert", "Mouse Up and Down", NULL, "The mouse's up and down as they are, or the other way round.",
+		NULL, "input", { { "Normal", NULL }, { "Inverted", NULL }, { NULL, NULL } }, "Normal" },
+	{ "armgen_crosshair", "Light Gun Crosshair", NULL, "A crosshair where the Light Phaser points.",
+		NULL, "input", { { "Off", NULL }, { "On", NULL }, { NULL, NULL } }, "Off" },
+	{ "armgen_paddle_speed", "Paddle and Sports Pad Speed", NULL, "How far a turn of the stick or a move of the mouse turns the paddle or rolls the Sports Pad.",
+		NULL, "input", { { "100%", NULL }, { "25%", NULL }, { "50%", NULL }, { "75%", NULL }, { "150%", NULL }, { "200%", NULL }, { "300%", NULL }, { NULL, NULL } }, "100%" },
 	{ NULL, NULL, NULL, NULL, NULL, NULL, { { NULL, NULL } }, NULL },
 };
 
 static struct retro_core_option_v2_category categories[] = {
-	{ "system", "System", "The console's region and model, and its boot ROM." },
-	{ "video", "Video", "The picture's shape and edges." },
-	{ "audio", "Audio", "Each chip's volume." },
+	{ "system", "System", "The console's region and model, its startup, and the Mega CD's save memory." },
+	{ "video", "Video", "The picture's shape and edges, and the screen or TV it is shown on." },
+	{ "audio", "Audio", "Each chip's volume and filters." },
+	{ "channels", "Audio Channels", "Each sound chip channel's volume." },
 	{ "input", "Input", "The controllers." },
 	{ NULL, NULL, NULL },
 };
@@ -148,26 +210,78 @@ static struct retro_core_option_v2_category categories[] = {
 static struct retro_core_options_v2 options = {categories, optionDefinitions};
 
 static const struct OptionChoice percents[] = {
-	{"0%", 0}, {"25%", 25}, {"50%", 50}, {"75%", 75}, {"100%", 100}, {"125%", 125}, {"150%", 150}, {"200%", 200},
+	{"0%", 0}, {"5%", 5}, {"10%", 10}, {"15%", 15}, {"20%", 20}, {"25%", 25}, {"30%", 30}, {"35%", 35}, {"40%", 40}, {"45%", 45},
+	{"50%", 50}, {"55%", 55}, {"60%", 60}, {"65%", 65}, {"70%", 70}, {"75%", 75}, {"80%", 80}, {"85%", 85}, {"90%", 90}, {"95%", 95},
+	{"100%", 100}, {"125%", 125}, {"150%", 150}, {"200%", 200}, {"300%", 300},
 };
 
 static double psgVolume = 1, fmVolume = 1, cdVolume = 1, pwmVolume = 1;
-static bool bordersShown, singleField;
-static int aspect;  // 0 the console's pixels, 1 4:3, 2 square
+static int bordersMode;  // 0 hidden, 1 top and bottom, 2 sides, 3 all
+static int leftBar;      // 0 shown, 1 the left hidden, 2 both sides cut
+static bool ggExtended, singleField, lcdGhosting, mono, invertMouse, crosshair;
+static int ntscFilter;   // COMPOSITE_*
+static int aspect;       // 0 the console's pixels, 1 4:3, 2 square
+static int audioFilter;  // 0 off, 1 low-pass, 2 EQ
+static double lowpass, eqLow = 1, eqMid = 1, eqHigh = 1, paddleSpeed = 1;
+static u8 psgGains[4], fmGains[6], opllGains[9];
+static bool sixButtons = true;
+static bool vgmWanted;
 
-static double percent(const char* key) {
-	return optionChoice(environment, key, percents, sizeof(percents) / sizeof(percents[0]), 100) / 100.0;
+static int percent(const char* key) {
+	return optionChoice(environment, key, percents, sizeof(percents) / sizeof(percents[0]), 100);
 }
 
 static void readOptions(void) {
 	optionsRefresh(environment);
-	psgVolume = percent("armgen_psg_volume");
-	fmVolume = percent("armgen_fm_volume");
-	cdVolume = percent("armgen_cd_volume");
-	pwmVolume = percent("armgen_pwm_volume");
-	bordersShown = optionIs(environment, "armgen_borders", "Shown");
+	psgVolume = percent("armgen_psg_volume") / 100.0;
+	fmVolume = percent("armgen_fm_volume") / 100.0;
+	cdVolume = percent("armgen_cd_volume") / 100.0;
+	pwmVolume = percent("armgen_pwm_volume") / 100.0;
+	bordersMode = optionIs(environment, "armgen_borders", "Top and bottom") ? 1 : optionIs(environment, "armgen_borders", "Sides") ? 2
+	              : optionIs(environment, "armgen_borders", "Shown") ? 3 : 0;
+	leftBar = optionIs(environment, "armgen_left_bar", "Left") ? 1 : optionIs(environment, "armgen_left_bar", "Both sides") ? 2 : 0;
+	ggExtended = optionIs(environment, "armgen_gg_extended", "On");
 	singleField = optionIs(environment, "armgen_interlace", "Single field");
 	aspect = optionIs(environment, "armgen_aspect", "4:3") ? 1 : optionIs(environment, "armgen_aspect", "1:1") ? 2 : 0;
+	lcdGhosting = optionIs(environment, "armgen_lcd_ghosting", "On");
+	ntscFilter = optionIs(environment, "armgen_ntsc_filter", "Composite") ? COMPOSITE : optionIs(environment, "armgen_ntsc_filter", "S-Video") ? COMPOSITE_SVIDEO : COMPOSITE_OFF;
+	audioFilter = optionIs(environment, "armgen_audio_filter", "Low-pass") ? 1 : optionIs(environment, "armgen_audio_filter", "EQ") ? 2 : 0;
+	lowpass = percent("armgen_lowpass") / 100.0;
+	eqLow = percent("armgen_eq_low") / 100.0;
+	eqMid = percent("armgen_eq_mid") / 100.0;
+	eqHigh = percent("armgen_eq_high") / 100.0;
+	mono = optionIs(environment, "armgen_mono", "On");
+	invertMouse = optionIs(environment, "armgen_mouse_invert", "Inverted");
+	crosshair = optionIs(environment, "armgen_crosshair", "On");
+	paddleSpeed = percent("armgen_paddle_speed") / 100.0;
+	sixButtons = !optionIs(environment, "armgen_pad", "3-Button");
+	vgmWanted = optionIs(environment, "armgen_vgm", "On");
+	static const char* const psgKeys[] = {"armgen_psg_0", "armgen_psg_1", "armgen_psg_2", "armgen_psg_3"};
+	static const char* const fmKeys[] = {"armgen_fm_0", "armgen_fm_1", "armgen_fm_2", "armgen_fm_3", "armgen_fm_4", "armgen_fm_5"};
+	static const char* const opllKeys[] = {"armgen_opll_0", "armgen_opll_1", "armgen_opll_2", "armgen_opll_3", "armgen_opll_4",
+	                                       "armgen_opll_5", "armgen_opll_6", "armgen_opll_7", "armgen_opll_8"};
+	for (int n = 0; n < 4; ++n) {
+		psgGains[n] = (u8) percent(psgKeys[n]);
+	}
+	for (int n = 0; n < 6; ++n) {
+		fmGains[n] = (u8) percent(fmKeys[n]);
+	}
+	for (int n = 0; n < 9; ++n) {
+		opllGains[n] = (u8) percent(opllKeys[n]);
+	}
+}
+
+// The chips' channels at the volumes chosen (100% leaves the sound as the chips make it).
+static void applyGains(void) {
+	if (systemKind == SYSTEM_MS || systemKind == SYSTEM_GG) {
+		memcpy(ms.psg.chip.gain, psgGains, 4);
+		memcpy(ms.opll.chip.gain, opllGains, 9);
+	} else if (systemKind == SYSTEM_SG || systemKind == SYSTEM_SC) {
+		memcpy(sg.psg.chip.gain, psgGains, 4);
+	} else if (systemKind) {
+		memcpy(md.vdp.psg.chip.gain, psgGains, 4);
+		memcpy(md.opn2.chip.gain, fmGains, 6);
+	}
 }
 
 // Sound: each chip's samples this frame, made into the frame's share at one rate and added together.
@@ -274,6 +388,35 @@ static void streamMix(struct Stream* s, float* mix, size_t out, double volume) {
 	s->count = 0;
 }
 
+// The filters chosen, and mono: a one-pole low-pass, or three bands split at 880 Hz and 5 kHz.
+static void shapeSound(float* mix, size_t out) {
+	static float lowLeft, lowRight, eqState[2][2];
+	if (audioFilter == 1) {
+		float keep = (float) lowpass, take = 1 - keep;
+		for (size_t n = 0; n < out; ++n) {
+			lowLeft = lowLeft * keep + mix[n * 2] * take;
+			lowRight = lowRight * keep + mix[n * 2 + 1] * take;
+			mix[n * 2] = lowLeft, mix[n * 2 + 1] = lowRight;
+		}
+	} else if (audioFilter == 2) {
+		const float pi = 3.14159265f;
+		float lowCut = 1 - expf(-2 * pi * 880 / RATE), highCut = 1 - expf(-2 * pi * 5000 / RATE);
+		for (size_t n = 0; n < out * 2; ++n) {
+			float* state = eqState[n & 1];
+			float x = mix[n];
+			state[0] += lowCut * (x - state[0]);   // below 880 Hz
+			state[1] += highCut * (x - state[1]);  // below 5 kHz
+			float low = state[0], mid = state[1] - state[0], high = x - state[1];
+			mix[n] = low * (float) eqLow + mid * (float) eqMid + high * (float) eqHigh;
+		}
+	}
+	if (mono) {
+		for (size_t n = 0; n < out; ++n) {
+			mix[n * 2] = mix[n * 2 + 1] = (mix[n * 2] + mix[n * 2 + 1]) / 2;
+		}
+	}
+}
+
 static void soundFrame(void) {
 	rateShare += RATE / framesPerSecond;
 	size_t out = (size_t) rateShare;
@@ -296,6 +439,7 @@ static void soundFrame(void) {
 		}
 		streams[n].count = 0;
 	}
+	shapeSound(mix, out);
 	for (size_t n = 0; n < out * 2; ++n) {
 		float v = mix[n] * 32768.0f;
 		sound[n] = (i16) (v > 32767 ? 32767 : v < -32768 ? -32768 : v);
@@ -303,10 +447,120 @@ static void soundFrame(void) {
 	audioBatch(sound, out);
 }
 
-// The picture, in RGB565, at most 1495 / 4 dots wide and twice 294 lines.
+// VGM logs: the chips' writes with the waits between them, in samples at 44100 Hz. A write's time is the
+// frame's start and the samples its chip has made this frame.
 
-enum { OUTPUT_WIDTH = 376, OUTPUT_HEIGHT = 588 };
+static FILE* vgm;
+static double vgmFrameStart, vgmLast;  // in samples
+static u32 vgmWritten;                 // the samples waited so far
+static double psgRate, fmRate, opllRate;
+
+static void vgmByte(u8 value) {
+	fputc(value, vgm);
+}
+
+static void vgmWait(void) {
+	while (vgmLast - vgmWritten >= 1) {
+		u32 wait = (u32) (vgmLast - vgmWritten);
+		wait = wait > 65535 ? 65535 : wait;
+		if (wait <= 16) {
+			vgmByte((u8) (0x70 + wait - 1));
+		} else if (wait == 735 || wait == 882) {
+			vgmByte(wait == 735 ? 0x62 : 0x63);
+		} else {
+			vgmByte(0x61), vgmByte((u8) wait), vgmByte((u8) (wait >> 8));
+		}
+		vgmWritten += wait;
+	}
+}
+
+static void vgmWrite(int chip, u8 address, u8 data) {
+	const struct Stream* clock = &streams[chip == SOUND_YM2612_0 || chip == SOUND_YM2612_1 ? STREAM_FM : chip == SOUND_YM2413 ? STREAM_OPLL : STREAM_PSG];
+	double rate = chip == SOUND_YM2612_0 || chip == SOUND_YM2612_1 ? fmRate : chip == SOUND_YM2413 ? opllRate : psgRate;
+	double now = vgmFrameStart + (double) clock->count * 44100.0 / rate;
+	vgmLast = now > vgmLast ? now : vgmLast;
+	vgmWait();
+	static const u8 commands[] = {[SOUND_SN76489] = 0x50, [SOUND_GG_STEREO] = 0x4f, [SOUND_YM2612_0] = 0x52, [SOUND_YM2612_1] = 0x53, [SOUND_YM2413] = 0x51};
+	vgmByte(commands[chip]);
+	if (chip != SOUND_SN76489 && chip != SOUND_GG_STEREO) {
+		vgmByte(address);
+	}
+	vgmByte(data);
+}
+
+static void put32(u8* at, u32 value) {
+	at[0] = (u8) value, at[1] = (u8) (value >> 8), at[2] = (u8) (value >> 16), at[3] = (u8) (value >> 24);
+}
+
+static void vgmStart(void) {
+	const char* folder = NULL;
+	if (!environment(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &folder) || !folder) {
+		return;
+	}
+	const char* name = strrchr(gamePath, '/') ? strrchr(gamePath, '/') + 1 : gamePath;
+	const char* dot = strrchr(name, '.');
+	char path[4096];
+	time_t now = time(NULL);
+	struct tm* local = localtime(&now);
+	char stamp[32];
+	strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", local);
+	snprintf(path, sizeof(path), "%s/%.*s-%s.vgm", folder, dot ? (int) (dot - name) : (int) strlen(name), name, stamp);
+	if (!(vgm = fopen(path, "wb"))) {
+		return;
+	}
+	bool pal = megaDrive() ? md.region == MD_PAL : systemKind == SYSTEM_SG || systemKind == SYSTEM_SC ? sg.region == SG_PAL : ms.region == MS_PAL;
+	double master = megaDrive() ? (pal ? 53203424.0 : 53693175.0) : (pal ? 3546893.0 : 3579545.0);
+	double psgClock = megaDrive() ? master / 15 : master;
+	psgRate = psgClock / 16;
+	fmRate = master / 7 / 144;
+	opllRate = master / 72;
+	u8 header[0x80] = {'V', 'g', 'm', ' '};
+	put32(header + 0x08, 0x151);
+	put32(header + 0x0c, (u32) psgClock);
+	if (systemKind == SYSTEM_MS && ms.hasOpll) {
+		put32(header + 0x10, (u32) master);
+	}
+	put32(header + 0x24, pal ? 50 : 60);
+	bool sg1000 = systemKind == SYSTEM_SG || systemKind == SYSTEM_SC;
+	header[0x28] = sg1000 ? 0x06 : 0x09;  // the noise's feedback taps and register width
+	header[0x2a] = sg1000 ? 15 : 16;
+	if (megaDrive()) {
+		put32(header + 0x2c, (u32) (master / 7));
+	}
+	put32(header + 0x34, 0x80 - 0x34);
+	fwrite(header, 1, sizeof(header), vgm);
+	vgmFrameStart = vgmLast = 0, vgmWritten = 0;
+	soundWrite = vgmWrite;
+	// the chips' registers as they are now are not known to the log; it starts from the next writes
+}
+
+static void vgmStop(void) {
+	soundWrite = NULL;
+	if (!vgm) {
+		return;
+	}
+	vgmLast = vgmFrameStart;
+	vgmWait();
+	vgmByte(0x66);
+	long size = ftell(vgm);
+	u8 field[4];
+	put32(field, (u32) (size - 4));
+	fseek(vgm, 0x04, SEEK_SET), fwrite(field, 1, 4, vgm);
+	put32(field, vgmWritten);
+	fseek(vgm, 0x18, SEEK_SET), fwrite(field, 1, 4, vgm);
+	fclose(vgm);
+	vgm = NULL;
+}
+
+// The picture, in RGB565, at most 1495 / 4 dots wide and twice 294 lines; three times as wide through
+// the NTSC filter.
+
+enum { OUTPUT_WIDTH = 376, OUTPUT_HEIGHT = 588, FILTERED_WIDTH = COMPOSITE_SCALE * OUTPUT_WIDTH };
 static u16 output[OUTPUT_WIDTH * OUTPUT_HEIGHT];
+static u16 previous[OUTPUT_WIDTH * OUTPUT_HEIGHT];  // the last frame before blending, for LCD ghosting
+static unsigned previousWidth, previousHeight;
+static u16 filtered[FILTERED_WIDTH * OUTPUT_HEIGHT];
+static bool frameField;
 static u16* colors;      // every value a dot of the picture can have, as RGB565
 static u32 colorCount;
 
@@ -336,17 +590,23 @@ static void makeColors(void) {
 struct Shown {
 	unsigned width, height;
 	double aspect;  // of the picture as the console's pixels shape it
+	const u16* pixels;
+	size_t pitch;
 };
 
-// The part of the canvas ares shows: the active area, or all of it with the borders.
+// The part of the canvas shown: ares's active area, with as much of the border as chosen.
 static struct Shown drawPicture(void) {
-	struct Shown shown = {0, 0, 4.0 / 3.0};
+	struct Shown shown = {0, 0, 4.0 / 3.0, output, OUTPUT_WIDTH * sizeof(u16)};
+	bool tall = bordersMode == 1 || bordersMode == 3, wide = bordersMode >= 2;
 	if (systemKind == SYSTEM_MD || systemKind == SYSTEM_MCD || systemKind == SYSTEM_32X) {
 		bool interlace = md.vdp.latch.interlace;
 		bool pal = md.region == MD_PAL;
 		u32 x = 105, width = 1280, y, height;
-		if (bordersShown) {
-			x = 40, width = 1495 - 80, y = 0, height = pal ? 294 : 243;
+		if (wide) {
+			x = 40, width = 1495 - 80;
+		}
+		if (tall) {
+			y = 0, height = pal ? 294 : 243;
 		} else {
 			height = md.vdp.latch.overscan ? 240 : 224;
 			y = pal ? 30 + 8 * !md.vdp.latch.overscan : 11;
@@ -370,26 +630,39 @@ static struct Shown drawPicture(void) {
 	}
 	const u32* picture;
 	u32 canvasWidth = 284, x, y, width, height;
+	double pixelAspect = (4.0 / 3.0) / (256.0 / 192.0);
 	if (systemKind == SYSTEM_SG || systemKind == SYSTEM_SC) {
 		picture = sg.picture;
 		x = 13, y = 27, width = 256, height = 192;
-		if (bordersShown) {
-			x = 0, y = 0, width = 284, height = 243;
+		if (wide) {
+			x = 0, width = 284;
+		}
+		if (tall) {
+			y = 0, height = 243;
 		}
 	} else {
 		picture = ms.picture;
 		u32 screenHeight = (u32) msScreenHeight();
+		x = 13, y = 27, width = 284 - 28, height = screenHeight - 51;
+		if (ms.region == MS_PAL) {
+			y += 21, height -= 13;
+		}
 		if (systemKind == SYSTEM_GG) {
-			x = 61, y = 51, width = 160, height = 144;
+			pixelAspect = 1;  // 160 by 144 makes 10:9
 			if (ms.gameGearMs) {
 				x = 21, y = 27, width = 248, height = 200;
+			} else if (!ggExtended) {
+				x = 61, y = 51, width = 160, height = 144;
 			}
-		} else if (bordersShown) {
-			x = 0, y = 0, width = 284, height = screenHeight;
 		} else {
-			x = 13, y = 27, width = 284 - 28, height = screenHeight - 51;
-			if (ms.region == MS_PAL) {
-				y += 21, height -= 13;
+			if (wide) {
+				x = 0, width = 284;
+			}
+			if (tall) {
+				y = 0, height = screenHeight;
+			}
+			if (leftBar && !wide) {
+				x += 8, width -= leftBar == 2 ? 16 : 8;
 			}
 		}
 	}
@@ -402,42 +675,275 @@ static struct Shown drawPicture(void) {
 		}
 	}
 	shown.width = width, shown.height = height;
-	shown.aspect = systemKind == SYSTEM_GG && !ms.gameGearMs ? 10.0 / 9.0 : (double) width / (double) height * (4.0 / 3.0) / (256.0 / 192.0);
+	shown.aspect = (double) width / (double) height * pixelAspect;
 	return shown;
 }
 
-// Controllers.
+// Each pixel the average of this frame's and the last's, as a slow LCD shows them.
+static void ghost(const struct Shown* shown) {
+	bool same = shown->width == previousWidth && shown->height == previousHeight;
+	for (u32 r = 0; r < shown->height; ++r) {
+		u16* row = output + (size_t) r * OUTPUT_WIDTH;
+		u16* last = previous + (size_t) r * OUTPUT_WIDTH;
+		for (u32 c = 0; c < shown->width; ++c) {
+			u16 now = row[c];
+			if (same) {
+				u16 before = last[c];
+				row[c] = (u16) (((now ^ before) & 0xf7de) >> 1) + (now & before);
+			}
+			last[c] = now;
+		}
+	}
+	previousWidth = shown->width, previousHeight = shown->height;
+}
+
+// The picture as a TV decoded it from the signal, three pixels to a dot.
+static void filterPicture(struct Shown* shown) {
+	if (shown->width > COMPOSITE_MOST) {
+		return;
+	}
+	bool pal = systemKind == SYSTEM_MS || systemKind == SYSTEM_GG ? ms.region == MS_PAL
+	           : systemKind == SYSTEM_SG || systemKind == SYSTEM_SC ? sg.region == SG_PAL : md.region == MD_PAL;
+	u32 width = shown->width * COMPOSITE_SCALE;
+	for (u32 r = 0; r < shown->height; ++r) {
+		compositeLine(ntscFilter, pal, r, pal ? 0 : frameField, output + (size_t) r * OUTPUT_WIDTH, shown->width, false, filtered + (size_t) r * width);
+	}
+	frameField = !frameField;
+	shown->width = width;
+	shown->pixels = filtered;
+	shown->pitch = width * sizeof(u16);
+}
+
+// The Light Phaser's aim, as the frontend's pointer gives it over the picture.
+static int aimX = -1, aimY = -1;
+
+static void drawCrosshair(const struct Shown* shown) {
+	if (aimX < 0 || aimY < 0) {
+		return;
+	}
+	int x = aimX * (int) shown->width / 65536, y = aimY * (int) shown->height / 65536;
+	for (int d = -4; d <= 4; ++d) {
+		if (x + d >= 0 && x + d < (int) shown->width) {
+			output[(size_t) y * OUTPUT_WIDTH + (size_t) (x + d)] ^= 0xffff;
+		}
+		if (d && y + d >= 0 && y + d < (int) shown->height) {
+			output[(size_t) (y + d) * OUTPUT_WIDTH + (size_t) x] ^= 0xffff;
+		}
+	}
+}
+
+// Controllers. RETRO_DEVICE_JOYPAD itself means the pad the game expects: on a Mega Drive the kind the
+// option picks, on a Master System the paddle or Sports Pad for a game made for one.
 
 enum {
 	DEVICE_MD3 = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 0),
 	DEVICE_MD6 = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 1),
 	DEVICE_MS_PAD = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 2),
+	DEVICE_MS_MD3 = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 3),
+	DEVICE_MS_MD6 = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 4),
+	DEVICE_MOUSE = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_MOUSE, 0),
+	DEVICE_PADDLE = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 0),
+	DEVICE_SPORTS_PAD = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 1),
+	DEVICE_PHASER = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_LIGHTGUN, 0),
 };
 
 static unsigned portDevice[2] = {RETRO_DEVICE_JOYPAD, RETRO_DEVICE_JOYPAD};
+static int plugged[2];      // what each port has, as the system names it
+static bool gamePaddle, gameSportsPad;
+static double paddlePosition[2];
+
+// What the frontend's device for a port is on this system.
+static int deviceFor(unsigned port) {
+	unsigned device = portDevice[port];
+	if (megaDrive()) {
+		return device == RETRO_DEVICE_NONE ? MD_PAD_NONE : device == DEVICE_MD3 ? MD_PAD_CONTROL : device == DEVICE_MD6 ? MD_PAD_FIGHTING
+		       : device == DEVICE_MOUSE ? MD_PAD_MOUSE : sixButtons ? MD_PAD_FIGHTING : MD_PAD_CONTROL;
+	}
+	switch (device) {
+	case RETRO_DEVICE_NONE: return MS_DEVICE_NONE;
+	case DEVICE_MS_PAD: return MS_DEVICE_GAMEPAD;
+	case DEVICE_MS_MD3: return MS_DEVICE_MD_CONTROL_PAD;
+	case DEVICE_MS_MD6: return MS_DEVICE_MD_FIGHTING_PAD;
+	case DEVICE_MOUSE: return MS_DEVICE_MOUSE;
+	case DEVICE_PADDLE: return MS_DEVICE_PADDLE;
+	case DEVICE_SPORTS_PAD: return MS_DEVICE_SPORTS_PAD;
+	case DEVICE_PHASER: return MS_DEVICE_LIGHT_PHASER;
+	}
+	return port == 0 && gamePaddle ? MS_DEVICE_PADDLE : port == 0 && gameSportsPad ? MS_DEVICE_SPORTS_PAD : MS_DEVICE_GAMEPAD;
+}
+
+// The devices chosen, into the game running (the SG-1000 has pads only).
+static void plugDevices(void) {
+	if (systemKind == SYSTEM_SG || systemKind == SYSTEM_SC || systemKind == SYSTEM_GG || !systemKind) {
+		return;
+	}
+	for (unsigned port = 0; port < 2; ++port) {
+		int device = deviceFor(port);
+		if (device != plugged[port]) {
+			plugged[port] = device;
+			if (megaDrive()) {
+				mdPlug((int) port, device);
+			} else {
+				msPlug((int) port, device);
+			}
+		}
+	}
+}
 
 static bool held(unsigned port, unsigned id) {
 	return inputState(port, RETRO_DEVICE_JOYPAD, 0, id) != 0;
 }
 
+static u32 mdButtons(unsigned port) {
+	u32 pad = 0;
+	pad |= held(port, RETRO_DEVICE_ID_JOYPAD_UP) ? MD_UP : 0;
+	pad |= held(port, RETRO_DEVICE_ID_JOYPAD_DOWN) ? MD_DOWN : 0;
+	pad |= held(port, RETRO_DEVICE_ID_JOYPAD_LEFT) ? MD_LEFT : 0;
+	pad |= held(port, RETRO_DEVICE_ID_JOYPAD_RIGHT) ? MD_RIGHT : 0;
+	pad |= held(port, RETRO_DEVICE_ID_JOYPAD_Y) ? MD_A : 0;
+	pad |= held(port, RETRO_DEVICE_ID_JOYPAD_B) ? MD_B : 0;
+	pad |= held(port, RETRO_DEVICE_ID_JOYPAD_A) ? MD_C : 0;
+	pad |= held(port, RETRO_DEVICE_ID_JOYPAD_L) ? MD_X : 0;
+	pad |= held(port, RETRO_DEVICE_ID_JOYPAD_X) ? MD_Y : 0;
+	pad |= held(port, RETRO_DEVICE_ID_JOYPAD_R) ? MD_Z : 0;
+	pad |= held(port, RETRO_DEVICE_ID_JOYPAD_SELECT) ? MD_MODE : 0;
+	pad |= held(port, RETRO_DEVICE_ID_JOYPAD_START) ? MD_START : 0;
+	return pad;
+}
+
+// The mouse's movement this frame, and its buttons.
+static void mouseInput(unsigned port, i32* x, i32* y, bool* left, bool* right, bool* middle) {
+	*x = inputState(port, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_X);
+	*y = inputState(port, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_Y);
+	if (invertMouse) {
+		*y = -*y;
+	}
+	*left = inputState(port, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_LEFT) != 0;
+	*right = inputState(port, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_RIGHT) != 0;
+	*middle = inputState(port, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_MIDDLE) != 0;
+}
+
+static i32 stick(unsigned port, unsigned axis) {
+	return inputState(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, axis);
+}
+
+static i32 clampAxis(double value, double most) {
+	return (i32) (value > most ? most : value < -most ? -most : value);
+}
+
+// The SC-3000's keys by the frontend's: row, column and the keys that press it.
+static const struct {
+	u8 row, column;
+	unsigned keys[2];
+} keyMap[] = {
+	{0, 0, {RETROK_1}}, {1, 0, {RETROK_2}}, {2, 0, {RETROK_3}}, {3, 0, {RETROK_4}}, {4, 0, {RETROK_5}}, {5, 0, {RETROK_6}}, {6, 0, {RETROK_7}},
+	{0, 1, {RETROK_q}}, {1, 1, {RETROK_w}}, {2, 1, {RETROK_e}}, {3, 1, {RETROK_r}}, {4, 1, {RETROK_t}}, {5, 1, {RETROK_y}}, {6, 1, {RETROK_u}},
+	{0, 2, {RETROK_a}}, {1, 2, {RETROK_s}}, {2, 2, {RETROK_d}}, {3, 2, {RETROK_f}}, {4, 2, {RETROK_g}}, {5, 2, {RETROK_h}}, {6, 2, {RETROK_j}},
+	{0, 3, {RETROK_z}}, {1, 3, {RETROK_x}}, {2, 3, {RETROK_c}}, {3, 3, {RETROK_v}}, {4, 3, {RETROK_b}}, {5, 3, {RETROK_n}}, {6, 3, {RETROK_m}},
+	{0, 4, {RETROK_RALT}}, {1, 4, {RETROK_SPACE}}, {2, 4, {RETROK_HOME}}, {3, 4, {RETROK_BACKSPACE, RETROK_DELETE}},
+	{0, 5, {RETROK_COMMA}}, {1, 5, {RETROK_PERIOD}}, {2, 5, {RETROK_SLASH}}, {3, 5, {RETROK_END}}, {4, 5, {RETROK_DOWN}}, {5, 5, {RETROK_LEFT}}, {6, 5, {RETROK_RIGHT}},
+	{0, 6, {RETROK_k}}, {1, 6, {RETROK_l}}, {2, 6, {RETROK_SEMICOLON}}, {3, 6, {RETROK_QUOTE}}, {4, 6, {RETROK_BACKSLASH}}, {5, 6, {RETROK_RETURN, RETROK_KP_ENTER}}, {6, 6, {RETROK_UP}},
+	{0, 7, {RETROK_i}}, {1, 7, {RETROK_o}}, {2, 7, {RETROK_p}}, {3, 7, {RETROK_LEFTBRACKET}}, {4, 7, {RETROK_RIGHTBRACKET}},
+	{0, 8, {RETROK_8}}, {1, 8, {RETROK_9}}, {2, 8, {RETROK_0}}, {3, 8, {RETROK_MINUS}}, {4, 8, {RETROK_EQUALS}}, {5, 8, {RETROK_BACKQUOTE}}, {6, 8, {RETROK_ESCAPE}},
+	{6, 9, {RETROK_LALT}}, {6, 10, {RETROK_LCTRL, RETROK_RCTRL}}, {6, 11, {RETROK_LSHIFT, RETROK_RSHIFT}}, {5, 11, {RETROK_TAB}},
+};
+
+static void readKeyboard(void) {
+	u16 keys[7] = {0};
+	for (size_t n = 0; n < sizeof(keyMap) / sizeof(keyMap[0]); ++n) {
+		for (int k = 0; k < 2; ++k) {
+			if (keyMap[n].keys[k] && inputState(0, RETRO_DEVICE_KEYBOARD, 0, keyMap[n].keys[k])) {
+				keys[keyMap[n].row] |= (u16) (1u << keyMap[n].column);
+			}
+		}
+	}
+	memcpy(sg.keys, keys, sizeof(keys));
+}
+
+static void readMdPort(unsigned port) {
+	if (plugged[port] == MD_PAD_MOUSE) {
+		i32 x, y;
+		bool left, right, middle;
+		mouseInput(port, &x, &y, &left, &right, &middle);
+		md.mouseX[port] = x, md.mouseY[port] = y;
+		md.pads[port] = (left ? MD_MOUSE_LEFT : 0) | (right ? MD_MOUSE_RIGHT : 0) | (middle ? MD_MOUSE_MIDDLE : 0) |
+		                (held(port, RETRO_DEVICE_ID_JOYPAD_START) ? MD_MOUSE_START : 0);
+		return;
+	}
+	md.pads[port] = mdButtons(port);
+}
+
+static void readMsPort(unsigned port) {
+	u32 pad = 0;
+	pad |= held(port, RETRO_DEVICE_ID_JOYPAD_UP) ? MS_UP : 0;
+	pad |= held(port, RETRO_DEVICE_ID_JOYPAD_DOWN) ? MS_DOWN : 0;
+	pad |= held(port, RETRO_DEVICE_ID_JOYPAD_LEFT) ? MS_LEFT : 0;
+	pad |= held(port, RETRO_DEVICE_ID_JOYPAD_RIGHT) ? MS_RIGHT : 0;
+	pad |= held(port, RETRO_DEVICE_ID_JOYPAD_B) ? MS_1 : 0;
+	pad |= held(port, RETRO_DEVICE_ID_JOYPAD_A) ? MS_2 : 0;
+	ms.axisX[port] = ms.axisY[port] = 0;
+	switch (plugged[port]) {
+	case MS_DEVICE_MD_CONTROL_PAD:
+	case MS_DEVICE_MD_FIGHTING_PAD: {
+		u32 md6 = mdButtons(port);
+		pad = (md6 & MD_UP ? MS_UP : 0) | (md6 & MD_DOWN ? MS_DOWN : 0) | (md6 & MD_LEFT ? MS_LEFT : 0) | (md6 & MD_RIGHT ? MS_RIGHT : 0) |
+		      (md6 & MD_B ? MS_1 : 0) | (md6 & MD_C ? MS_2 : 0) | (md6 & MD_A ? MS_A : 0) | (md6 & MD_X ? MS_X : 0) |
+		      (md6 & MD_Y ? MS_Y : 0) | (md6 & MD_Z ? MS_Z : 0) | (md6 & MD_MODE ? MS_MODE : 0) | (md6 & MD_START ? MS_MD_START : 0);
+		break;
+	}
+	case MS_DEVICE_MOUSE: {
+		i32 x, y;
+		bool left, right, middle;
+		mouseInput(port, &x, &y, &left, &right, &middle);
+		ms.axisX[port] = x, ms.axisY[port] = y;
+		pad = (left ? MS_1 : 0) | (right ? MS_2 : 0) | (middle ? MS_MIDDLE : 0) | (held(port, RETRO_DEVICE_ID_JOYPAD_START) ? MS_MD_START : 0);
+		break;
+	}
+	case MS_DEVICE_PADDLE: {
+		// The stick turns it (or the D-pad, or the mouse); its button is 1, or the mouse's left button.
+		double turn = stick(port, RETRO_DEVICE_ID_ANALOG_X) / 32768.0;
+		turn += (pad & MS_RIGHT ? 1 : 0) - (pad & MS_LEFT ? 1 : 0);
+		i32 x = inputState(port, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_X);
+		paddlePosition[port] += (turn * 1024 + x * 256) * paddleSpeed;
+		paddlePosition[port] = clampAxis(paddlePosition[port], 32767);
+		ms.axisX[port] = (i32) paddlePosition[port];
+		pad &= MS_1;
+		pad |= inputState(port, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_LEFT) ? MS_1 : 0;
+		break;
+	}
+	case MS_DEVICE_SPORTS_PAD: {
+		// The stick rolls the ball (or the D-pad, or the mouse); its buttons are 1 and 2.
+		double x = stick(port, RETRO_DEVICE_ID_ANALOG_X) / 32768.0 * 60, y = stick(port, RETRO_DEVICE_ID_ANALOG_Y) / 32768.0 * 60;
+		x += (pad & MS_RIGHT ? 30 : 0) - (pad & MS_LEFT ? 30 : 0);
+		y += (pad & MS_DOWN ? 30 : 0) - (pad & MS_UP ? 30 : 0);
+		x += inputState(port, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_X);
+		y += inputState(port, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_Y);
+		ms.axisX[port] = clampAxis(x * paddleSpeed, 60), ms.axisY[port] = clampAxis(y * paddleSpeed, 60);
+		pad &= MS_1 | MS_2;
+		break;
+	}
+	case MS_DEVICE_LIGHT_PHASER: {
+		bool offscreen = inputState(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN) != 0;
+		pad = inputState(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_TRIGGER) ? MS_1 : 0;
+		if (port == 0) {
+			aimX = offscreen ? -1 : inputState(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X) + 32768;
+			aimY = offscreen ? -1 : inputState(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y) + 32768;
+		}
+		break;
+	}
+	}
+	if (systemKind == SYSTEM_GG && port == 0) {
+		pad |= held(port, RETRO_DEVICE_ID_JOYPAD_START) ? MS_START : 0;
+	}
+	ms.pad[port] = pad;
+}
+
 static void readPads(void) {
 	inputPoll();
+	aimX = aimY = -1;
 	for (unsigned port = 0; port < 2; ++port) {
-		if (systemKind == SYSTEM_MD || systemKind == SYSTEM_MCD || systemKind == SYSTEM_32X) {
-			u32 pad = 0;
-			pad |= held(port, RETRO_DEVICE_ID_JOYPAD_UP) ? MD_UP : 0;
-			pad |= held(port, RETRO_DEVICE_ID_JOYPAD_DOWN) ? MD_DOWN : 0;
-			pad |= held(port, RETRO_DEVICE_ID_JOYPAD_LEFT) ? MD_LEFT : 0;
-			pad |= held(port, RETRO_DEVICE_ID_JOYPAD_RIGHT) ? MD_RIGHT : 0;
-			pad |= held(port, RETRO_DEVICE_ID_JOYPAD_Y) ? MD_A : 0;
-			pad |= held(port, RETRO_DEVICE_ID_JOYPAD_B) ? MD_B : 0;
-			pad |= held(port, RETRO_DEVICE_ID_JOYPAD_A) ? MD_C : 0;
-			pad |= held(port, RETRO_DEVICE_ID_JOYPAD_L) ? MD_X : 0;
-			pad |= held(port, RETRO_DEVICE_ID_JOYPAD_X) ? MD_Y : 0;
-			pad |= held(port, RETRO_DEVICE_ID_JOYPAD_R) ? MD_Z : 0;
-			pad |= held(port, RETRO_DEVICE_ID_JOYPAD_SELECT) ? MD_MODE : 0;
-			pad |= held(port, RETRO_DEVICE_ID_JOYPAD_START) ? MD_START : 0;
-			md.pads[port] = pad;
+		if (megaDrive()) {
+			readMdPort(port);
 		} else if (systemKind == SYSTEM_SG || systemKind == SYSTEM_SC) {
 			u8 pad = 0;
 			pad |= held(port, RETRO_DEVICE_ID_JOYPAD_UP) ? SG_UP : 0;
@@ -448,30 +954,28 @@ static void readPads(void) {
 			pad |= held(port, RETRO_DEVICE_ID_JOYPAD_A) ? SG_2 : 0;
 			sg.pads[port] = pad;
 		} else {
-			u32 pad = 0;
-			pad |= held(port, RETRO_DEVICE_ID_JOYPAD_UP) ? MS_UP : 0;
-			pad |= held(port, RETRO_DEVICE_ID_JOYPAD_DOWN) ? MS_DOWN : 0;
-			pad |= held(port, RETRO_DEVICE_ID_JOYPAD_LEFT) ? MS_LEFT : 0;
-			pad |= held(port, RETRO_DEVICE_ID_JOYPAD_RIGHT) ? MS_RIGHT : 0;
-			pad |= held(port, RETRO_DEVICE_ID_JOYPAD_B) ? MS_1 : 0;
-			pad |= held(port, RETRO_DEVICE_ID_JOYPAD_A) ? MS_2 : 0;
-			if (systemKind == SYSTEM_GG && port == 0) {
-				pad |= held(port, RETRO_DEVICE_ID_JOYPAD_START) ? MS_START : 0;
-			}
-			ms.pad[port] = pad;
+			readMsPort(port);
 		}
 	}
+	if (systemKind == SYSTEM_SC) {
+		readKeyboard();
+	}
 	if (systemKind == SYSTEM_MS) {
-		ms.console = (u8) ((held(0, RETRO_DEVICE_ID_JOYPAD_START) ? MS_PAUSE : 0) | (held(0, RETRO_DEVICE_ID_JOYPAD_SELECT) ? MS_RESET : 0));
+		bool pause = plugged[0] == MS_DEVICE_GAMEPAD || plugged[0] == MS_DEVICE_PADDLE || plugged[0] == MS_DEVICE_SPORTS_PAD
+		             ? held(0, RETRO_DEVICE_ID_JOYPAD_START) : held(0, RETRO_DEVICE_ID_JOYPAD_L2);
+		ms.console = (u8) ((pause ? MS_PAUSE : 0) | (held(0, RETRO_DEVICE_ID_JOYPAD_SELECT) ? MS_RESET : 0));
 	}
 }
 
+#define DPAD(port)                                                                       \
+	{ port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP, "Up" },                   \
+	{ port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN, "Down" },               \
+	{ port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT, "Left" },               \
+	{ port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT, "Right" }
+
 static const struct retro_input_descriptor mdDescriptors[] = {
 #define PAD(port)                                                                       \
-	{ port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP, "Up" },                  \
-	{ port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN, "Down" },              \
-	{ port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT, "Left" },              \
-	{ port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT, "Right" },            \
+	DPAD(port),                                                                         \
 	{ port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_Y, "A" },                    \
 	{ port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B, "B" },                    \
 	{ port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A, "C" },                    \
@@ -487,18 +991,428 @@ static const struct retro_input_descriptor mdDescriptors[] = {
 
 static const struct retro_input_descriptor msDescriptors[] = {
 #define PAD(port)                                                                       \
-	{ port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP, "Up" },                  \
-	{ port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN, "Down" },              \
-	{ port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT, "Left" },              \
-	{ port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT, "Right" },            \
+	DPAD(port),                                                                         \
+	{ port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B, "1" },                    \
+	{ port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A, "2" },                    \
+	{ port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X, "Paddle / Sports Pad X" }, \
+	{ port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y, "Sports Pad Y" }
+	PAD(0), PAD(1),
+#undef PAD
+	{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START, "Pause (Start on a Game Gear)" },
+	{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2, "Pause (with a Mega Drive pad)" },
+	{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT, "Reset" },
+	{ 0, 0, 0, 0, NULL },
+};
+
+static const struct retro_input_descriptor sgDescriptors[] = {
+#define PAD(port)                                                                       \
+	DPAD(port),                                                                         \
 	{ port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B, "1" },                    \
 	{ port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A, "2" }
 	PAD(0), PAD(1),
 #undef PAD
-	{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START, "Pause (Start on a Game Gear)" },
-	{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT, "Reset" },
 	{ 0, 0, 0, 0, NULL },
 };
+#undef DPAD
+
+// The devices each system's ports take.
+static void giveControllerInfo(void) {
+	static const struct retro_controller_description mdDevices[] = {
+		{ "Auto", RETRO_DEVICE_JOYPAD },
+		{ "3-Button Pad", DEVICE_MD3 },
+		{ "6-Button Pad", DEVICE_MD6 },
+		{ "Mega Mouse", DEVICE_MOUSE },
+		{ "None", RETRO_DEVICE_NONE },
+	};
+	static const struct retro_controller_description msDevices[] = {
+		{ "Auto", RETRO_DEVICE_JOYPAD },
+		{ "Control Pad", DEVICE_MS_PAD },
+		{ "Paddle", DEVICE_PADDLE },
+		{ "Sports Pad", DEVICE_SPORTS_PAD },
+		{ "Light Phaser", DEVICE_PHASER },
+		{ "Mega Drive 3-Button Pad", DEVICE_MS_MD3 },
+		{ "Mega Drive 6-Button Pad", DEVICE_MS_MD6 },
+		{ "Mega Mouse", DEVICE_MOUSE },
+		{ "None", RETRO_DEVICE_NONE },
+	};
+	static const struct retro_controller_description padOnly[] = {
+		{ "Control Pad", RETRO_DEVICE_JOYPAD },
+	};
+	static struct retro_controller_info ports[3];
+	if (megaDrive()) {
+		ports[0] = ports[1] = (struct retro_controller_info) {mdDevices, 5};
+	} else if (systemKind == SYSTEM_MS) {
+		ports[0] = ports[1] = (struct retro_controller_info) {msDevices, 9};
+	} else {
+		ports[0] = ports[1] = (struct retro_controller_info) {padOnly, 1};
+	}
+	ports[2] = (struct retro_controller_info) {NULL, 0};
+	environment(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, ports);
+}
+
+// Cheats: Game Genie and Pro Action Replay codes, and address:value. Those for RAM are written into it
+// each frame; those for ROM patch it (a Master System Game Genie code with a compare value patches each
+// bank where the byte matches), and are taken out again when the cheats change.
+
+enum { CHEATS_MOST = 256 };
+static struct Cheat {
+	u32 address;
+	u16 data;
+	bool ram;
+} cheats[CHEATS_MOST];
+static int cheatCount;
+static struct Patch {
+	u32 offset;
+	u16 old;
+} patches[CHEATS_MOST * 4];
+static int patchCount;
+
+static int hexDigit(char c) {
+	return c >= '0' && c <= '9' ? c - '0' : c >= 'A' && c <= 'F' ? c - 'A' + 10 : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+}
+
+// Hex digits from text, skipping the separators named; false if anything else is there.
+static bool hexValue(const char* text, size_t length, const char* skip, u32* value) {
+	*value = 0;
+	for (size_t n = 0; n < length; ++n) {
+		if (strchr(skip, text[n])) {
+			continue;
+		}
+		int digit = hexDigit(text[n]);
+		if (digit < 0) {
+			return false;
+		}
+		*value = *value << 4 | (u32) digit;
+	}
+	return true;
+}
+
+static void patchRom(u32 offset, u16 data) {
+	if (patchCount == CHEATS_MOST * 4) {
+		return;
+	}
+	if (megaDrive()) {
+		if (offset >> 1 >= md.cart.romSize) {
+			return;
+		}
+		patches[patchCount++] = (struct Patch) {offset >> 1, md.cart.rom[offset >> 1]};
+		md.cart.rom[offset >> 1] = data;
+		return;
+	}
+	u8* rom = systemKind == SYSTEM_SG || systemKind == SYSTEM_SC ? sg.cart.rom : ms.cart.rom;
+	u32 size = systemKind == SYSTEM_SG || systemKind == SYSTEM_SC ? sg.cart.romSize : ms.cart.romSize;
+	if (offset < size) {
+		patches[patchCount++] = (struct Patch) {offset, rom[offset]};
+		rom[offset] = (u8) data;
+	}
+}
+
+static void unpatchRom(void) {
+	while (patchCount) {
+		struct Patch* p = &patches[--patchCount];
+		if (megaDrive()) {
+			md.cart.rom[p->offset] = p->old;
+		} else {
+			(systemKind == SYSTEM_SG || systemKind == SYSTEM_SC ? sg.cart.rom : ms.cart.rom)[p->offset] = (u8) p->old;
+		}
+	}
+}
+
+static const char genieLetters[] = "ABCDEFGHJKLMNPRSTVWXYZ0123456789";
+
+// A Mega Drive code: ABCD-EFGH (Game Genie) or AAAAAA:DDDD.
+static bool mdCheat(const char* code, struct Cheat* cheat) {
+	size_t length = strlen(code);
+	u32 address = 0, data = 0;
+	if (length == 9 && code[4] == '-') {
+		for (int i = 0, at = 0; i < 8; ++i, ++at) {
+			at += i == 4;
+			char c = code[at] >= 'a' && code[at] <= 'z' ? (char) (code[at] - 32) : code[at];
+			const char* letter = c ? strchr(genieLetters, c) : NULL;
+			if (!letter) {
+				return false;
+			}
+			u32 n = (u32) (letter - genieLetters);
+			switch (i) {
+			case 0: data |= n << 3; break;
+			case 1: data |= n >> 2, address |= (n & 3) << 14; break;
+			case 2: address |= n << 9; break;
+			case 3: address |= (n & 15) << 20 | (n >> 4) << 8; break;
+			case 4: data |= (n & 1) << 12, address |= (n >> 1) << 16; break;
+			case 5: data |= (n & 1) << 15 | (n >> 1) << 8; break;
+			case 6: data |= (n >> 3) << 13, address |= (n & 7) << 5; break;
+			case 7: address |= n; break;
+			}
+		}
+	} else if (length >= 8 && length <= 11 && code[6] == ':') {
+		if (!hexValue(code, 6, "", &address) || !hexValue(code + 7, length - 7, "", &data)) {
+			return false;
+		}
+	} else {
+		return false;
+	}
+	*cheat = (struct Cheat) {address & 0xffffff, (u16) data, (address & 0xffffff) >= 0xe00000};
+	return true;
+}
+
+// A Master System, Game Gear or SG-1000 code: DDA-AAA or DDA-AAA-CCC (Game Genie), 00AA-AADD (Pro
+// Action Replay) or AAAA:DD.
+static bool msCheat(const char* code, struct Cheat* cheat, int* compare) {
+	size_t length = strlen(code);
+	u32 address, data, ref;
+	*compare = -1;
+	if ((length == 7 || length == 11) && code[3] == '-') {
+		// the address's top digit is inverted; the compare value's two digits are at 8 and 10, rotated
+		// right twice and XORed with $ba
+		u32 high;
+		if (!hexValue(code, 2, "", &data) || !hexValue(code + 2, 4, "-", &address) || !hexValue(code + 6, 1, "", &high)) {
+			return false;
+		}
+		address |= (high ^ 15) << 12;
+		if (length == 11) {
+			u32 first, second;
+			if (code[7] != '-' || !hexValue(code + 8, 1, "", &first) || !hexValue(code + 10, 1, "", &second)) {
+				return false;
+			}
+			ref = first << 4 | second;
+			*compare = (int) (((ref >> 2) | (ref & 3) << 6) ^ 0xba);
+		}
+		*cheat = (struct Cheat) {address, (u16) data, false};
+		return true;
+	}
+	if (length == 9 && code[4] == '-') {
+		if (!hexValue(code + 2, 5, "-", &address) || !hexValue(code + 7, 2, "", &data)) {
+			return false;
+		}
+	} else if (length == 7 && code[4] == ':') {
+		if (!hexValue(code, 4, "", &address) || !hexValue(code + 5, 2, "", &data)) {
+			return false;
+		}
+	} else {
+		return false;
+	}
+	*cheat = (struct Cheat) {address, (u16) data, address >= 0xc000};
+	return true;
+}
+
+static void addCheat(const char* code) {
+	struct Cheat cheat;
+	int compare = -1;
+	bool ok = megaDrive() ? mdCheat(code, &cheat) : msCheat(code, &cheat, &compare);
+	if (!ok) {
+		if (logPrintf) {
+			logPrintf(RETRO_LOG_WARN, "armGEN: can't read the cheat %s\n", code);
+		}
+		return;
+	}
+	if (cheat.ram) {
+		if (cheatCount < CHEATS_MOST) {
+			cheats[cheatCount++] = cheat;
+		}
+		return;
+	}
+	if (megaDrive()) {
+		patchRom(cheat.address & ~1u, cheat.data);
+		return;
+	}
+	u8* rom = systemKind == SYSTEM_SG || systemKind == SYSTEM_SC ? sg.cart.rom : ms.cart.rom;
+	u32 size = systemKind == SYSTEM_SG || systemKind == SYSTEM_SC ? sg.cart.romSize : ms.cart.romSize;
+	if (compare < 0) {
+		patchRom(cheat.address, cheat.data);
+		return;
+	}
+	for (u32 offset = cheat.address & 0x3fff; offset < size; offset += 0x4000) {
+		if (rom[offset] == compare) {
+			patchRom(offset, cheat.data);
+		}
+	}
+}
+
+static void writeCheats(void) {
+	for (int n = 0; n < cheatCount; ++n) {
+		const struct Cheat* c = &cheats[n];
+		if (megaDrive()) {
+			u16* word = &md.cpu.ram[c->address >> 1 & 0x7fff];
+			if (c->data > 0xff) {
+				*word = c->data;
+			} else {
+				*word = c->address & 1 ? (u16) ((*word & 0xff00) | c->data) : (u16) ((*word & 0x00ff) | c->data << 8);
+			}
+		} else if (systemKind == SYSTEM_SG || systemKind == SYSTEM_SC) {
+			sg.ram[c->address & (sg.model == SG_SC3000 ? 0x7ff : 0x3ff)] = (u8) c->data;
+		} else {
+			ms.ram[c->address & 0x1fff] = (u8) c->data;
+		}
+	}
+}
+
+static char cheatText[CHEATS_MOST][128];
+static bool cheatOn[CHEATS_MOST];
+
+// The cheats as the frontend has them now, applied again from the unpatched ROM.
+static void applyCheats(void) {
+	unpatchRom();
+	cheatCount = 0;
+	for (int n = 0; n < CHEATS_MOST; ++n) {
+		if (!cheatOn[n]) {
+			continue;
+		}
+		char text[128];
+		memcpy(text, cheatText[n], sizeof(text));
+		for (char* code = strtok(text, "+ ,;\t\n"); code; code = strtok(NULL, "+ ,;\t\n")) {
+			addCheat(code);
+		}
+	}
+}
+
+// The discs of a game on more than one: an .m3u's lines (paths beside it), or the one disc.
+
+enum { DISCS_MOST = 16 };
+static char discPaths[DISCS_MOST][4096];
+static struct Disc* discs[DISCS_MOST];  // those opened; the one in the drive is the core's to close
+static unsigned discCount, discIndex, initialIndex;
+static bool discEjected;
+
+static void readPlaylist(void) {
+	discCount = 0;
+	if (!hasExtension(gamePath, "m3u")) {
+		snprintf(discPaths[discCount++], sizeof(discPaths[0]), "%s", gamePath);
+		return;
+	}
+	size_t size = 0;
+	char* text = (char*) readFile(gamePath, &size);
+	const char* slash = strrchr(gamePath, '/');
+	int folder = slash ? (int) (slash - gamePath + 1) : 0;
+	for (char* line = text ? strtok(text, "\r\n") : NULL; line && discCount < DISCS_MOST; line = strtok(NULL, "\r\n")) {
+		while (*line == ' ' || *line == '\t') {
+			++line;
+		}
+		if (!*line || *line == '#') {
+			continue;
+		}
+		if (*line == '/') {
+			snprintf(discPaths[discCount++], sizeof(discPaths[0]), "%s", line);
+		} else {
+			snprintf(discPaths[discCount++], sizeof(discPaths[0]), "%.*s%s", folder, gamePath, line);
+		}
+	}
+	free(text);
+	if (!discCount) {
+		snprintf(discPaths[discCount++], sizeof(discPaths[0]), "%s", gamePath);
+	}
+	discIndex = initialIndex < discCount ? initialIndex : 0;
+	discEjected = false;
+}
+
+// The frontend's disc menu: the tray opened, another disc chosen, and the tray closed.
+static bool setEjectState(bool ejected) {
+	if (systemKind != SYSTEM_MCD || ejected == discEjected) {
+		return systemKind == SYSTEM_MCD;
+	}
+	if (ejected) {
+		for (unsigned n = 0; n < discCount; ++n) {
+			discs[n] = discs[n] == mcd.disc ? NULL : discs[n];
+		}
+		discs[discIndex] = mcd.disc;
+		mcd.disc = NULL;
+	} else if (discIndex < discCount) {
+		if (!discs[discIndex]) {
+			discs[discIndex] = discOpen(discPaths[discIndex]);
+		}
+		mcd.disc = discs[discIndex];
+	}
+	discEjected = ejected;
+	if (ejected) {
+		mcdCddEject();
+	} else {
+		mcdCddInsert();
+	}
+	return true;
+}
+
+static bool getEjectState(void) {
+	return discEjected;
+}
+
+static unsigned getImageIndex(void) {
+	return discIndex;
+}
+
+static bool setImageIndex(unsigned index) {
+	if (!discEjected && systemKind == SYSTEM_MCD) {
+		return false;
+	}
+	discIndex = index;
+	return true;
+}
+
+static unsigned getImageCount(void) {
+	return discCount;
+}
+
+static bool replaceImageIndex(unsigned index, const struct retro_game_info* info) {
+	if (index >= discCount) {
+		return false;
+	}
+	if (discs[index] && discs[index] != mcd.disc) {
+		discClose(discs[index]);
+	}
+	discs[index] = NULL;
+	if (!info) {
+		for (unsigned n = index; n + 1 < discCount; ++n) {
+			memcpy(discPaths[n], discPaths[n + 1], sizeof(discPaths[0]));
+			discs[n] = discs[n + 1];
+		}
+		discs[--discCount] = NULL;
+		discIndex = discIndex > index ? discIndex - 1 : discIndex;
+		return true;
+	}
+	snprintf(discPaths[index], sizeof(discPaths[0]), "%s", info->path ? info->path : "");
+	return true;
+}
+
+static bool addImageIndex(void) {
+	if (discCount == DISCS_MOST) {
+		return false;
+	}
+	discPaths[discCount][0] = 0;
+	discs[discCount++] = NULL;
+	return true;
+}
+
+static bool setInitialImage(unsigned index, const char* path) {
+	(void) path;
+	initialIndex = index;
+	return true;
+}
+
+static bool getImagePath(unsigned index, char* path, size_t length) {
+	if (index >= discCount || !discPaths[index][0]) {
+		return false;
+	}
+	snprintf(path, length, "%s", discPaths[index]);
+	return true;
+}
+
+static bool getImageLabel(unsigned index, char* label, size_t length) {
+	if (index >= discCount || !discPaths[index][0]) {
+		return false;
+	}
+	const char* name = strrchr(discPaths[index], '/');
+	snprintf(label, length, "%s", name ? name + 1 : discPaths[index]);
+	return true;
+}
+
+// The discs opened besides the one in the drive (the core closes that one).
+static void closeDiscs(void) {
+	for (unsigned n = 0; n < DISCS_MOST; ++n) {
+		if (discs[n] && discs[n] != mcd.disc) {
+			discClose(discs[n]);
+		}
+		discs[n] = NULL;
+	}
+	discCount = 0;
+}
 
 // The frontend's side.
 
@@ -513,18 +1427,15 @@ void retro_set_environment(retro_environment_t cb) {
 		logPrintf = log.log;
 	}
 	optionsGive(cb, &options);
+	static struct retro_disk_control_ext_callback discControl = {
+		setEjectState, getEjectState, getImageIndex, setImageIndex, getImageCount, replaceImageIndex, addImageIndex,
+		setInitialImage, getImagePath, getImageLabel,
+	};
+	if (!cb(RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE, &discControl)) {
+		cb(RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE, &discControl);
+	}
 	bool noGame = false;
 	cb(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME, &noGame);
-	static const struct retro_controller_description mdDevices[] = {
-		{ "3-Button Pad", DEVICE_MD3 },
-		{ "6-Button Pad", DEVICE_MD6 },
-	};
-	static const struct retro_controller_info ports[] = {
-		{ mdDevices, 2 },
-		{ mdDevices, 2 },
-		{ NULL, 0 },
-	};
-	cb(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, (void*) ports);
 }
 
 void retro_set_video_refresh(retro_video_refresh_t cb) {
@@ -573,28 +1484,30 @@ void retro_get_system_av_info(struct retro_system_av_info* info) {
 	bool megaDrive = systemKind == SYSTEM_MD || systemKind == SYSTEM_MCD || systemKind == SYSTEM_32X;
 	info->geometry.base_width = megaDrive ? 320 : systemKind == SYSTEM_GG ? 160 : 256;
 	info->geometry.base_height = megaDrive ? 224 : systemKind == SYSTEM_GG ? 144 : 192;
-	info->geometry.max_width = OUTPUT_WIDTH;
+	info->geometry.max_width = FILTERED_WIDTH;
 	info->geometry.max_height = OUTPUT_HEIGHT;
 	info->geometry.aspect_ratio = systemKind == SYSTEM_GG ? 10.0f / 9.0f : 4.0f / 3.0f;
 	info->timing.fps = framesPerSecond;
 	info->timing.sample_rate = RATE;
 }
 
-static void giveGeometry(const struct Shown* shown) {
+static void giveGeometry(unsigned width, unsigned height, double ratio) {
 	static unsigned lastWidth, lastHeight;
 	static double lastAspect;
-	double ratio = aspect == 1 ? 4.0 / 3.0 : aspect == 2 ? (double) shown->width / shown->height : shown->aspect;
-	if (shown->width == lastWidth && shown->height == lastHeight && ratio == lastAspect) {
+	if (width == lastWidth && height == lastHeight && ratio == lastAspect) {
 		return;
 	}
-	lastWidth = shown->width, lastHeight = shown->height, lastAspect = ratio;
-	struct retro_game_geometry geometry = {shown->width, shown->height, OUTPUT_WIDTH, OUTPUT_HEIGHT, (float) ratio};
+	lastWidth = width, lastHeight = height, lastAspect = ratio;
+	struct retro_game_geometry geometry = {width, height, FILTERED_WIDTH, OUTPUT_HEIGHT, (float) ratio};
 	environment(RETRO_ENVIRONMENT_SET_GEOMETRY, &geometry);
 }
 
 void retro_set_controller_port_device(unsigned port, unsigned device) {
 	if (port < 2) {
 		portDevice[port] = device;
+		if (loaded) {
+			plugDevices();
+		}
 	}
 }
 
@@ -617,10 +1530,11 @@ static bool loadMd(void) {
 	} else if (optionIs(environment, "armgen_region", "PAL")) {
 		region = MD_PAL;
 	}
-	bool six = !optionIs(environment, "armgen_six_button", "Off");
-	mdSetPads(six ? MD_PAD_FIGHTING : MD_PAD_CONTROL, six ? MD_PAD_FIGHTING : MD_PAD_CONTROL);
+	systemKind = SYSTEM_MD;
+	plugged[0] = deviceFor(0), plugged[1] = deviceFor(1);
+	mdSetPads(plugged[0], plugged[1]);
 	size_t size = 0;
-	u8* tmss = optionIs(environment, "armgen_bios", "On") ? systemFile("bios_MD.bin", &size) : NULL;
+	u8* tmss = optionIs(environment, "armgen_tmss", "On") ? systemFile("bios_MD.bin", &size) : NULL;
 	mdSetTmss(tmss && size >= 2048);
 	mdSetTmssRom(tmss && size >= 2048 ? tmss : NULL);
 	free(tmss);
@@ -634,7 +1548,8 @@ static bool loadMd(void) {
 
 	if (hasExtension(gamePath, "cue") || hasExtension(gamePath, "chd") || hasExtension(gamePath, "iso") || hasExtension(gamePath, "m3u")) {
 		systemKind = SYSTEM_MCD;
-		disc = discOpen(gamePath);
+		readPlaylist();
+		disc = discOpen(discPaths[discIndex]);
 		if (!disc) {
 			loadError("Can't read the disc.");
 			return false;
@@ -648,7 +1563,7 @@ static bool loadMd(void) {
 			loadError("The Mega CD needs %s in the system folder.", names[region]);
 			return false;
 		}
-		disc = discOpen(gamePath);  // the core has the first one now, and closes it on loading again
+		disc = discOpen(discPaths[discIndex]);  // the core has the first one now, and closes it on loading again
 		mcd.pcmSample = pcmStereo;
 		mcd.cddSample = cddaStereo;
 		bool ok = disc && mdLoadCd(bios, size, disc, region);
@@ -738,7 +1653,13 @@ static bool loadMs(void) {
 	}
 	msSetBios(bios, size);
 	free(bios);
-	msSetDevices(MS_DEVICE_GAMEPAD, MS_DEVICE_GAMEPAD);
+	gamePaddle = identity.paddle, gameSportsPad = identity.sportsPad;
+	plugged[0] = plugged[1] = MS_DEVICE_GAMEPAD;
+	if (!gg) {
+		plugged[0] = deviceFor(0), plugged[1] = deviceFor(1);
+	}
+	msSetDevices(plugged[0], plugged[1]);
+	paddlePosition[0] = paddlePosition[1] = 0;
 	ms.psgSample = psgStereo;
 	ms.opllSample = opllMono;
 	return msLoad(model, region, game, gameSize, &identity, NULL, 0);
@@ -751,12 +1672,66 @@ static bool loadSg(void) {
 	return sgLoad(game, gameSize, optionIs(environment, "armgen_region", "PAL") ? SG_PAL : SG_NTSC);
 }
 
+// The Mega CD's backup RAM kept for each BIOS region in the save folder, read at loading and written at
+// unloading, instead of the frontend keeping it for each game.
+static bool sharedBram;
+
+static void biosBram(bool load) {
+	const char* folder = NULL;
+	size_t size = 0;
+	u8* bram = mdBackupRam(&size);
+	if (!bram || !environment(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &folder) || !folder) {
+		return;
+	}
+	static const char* const names[] = {"scd_J.brm", "scd_U.brm", "scd_E.brm"};
+	char path[4096];
+	snprintf(path, sizeof(path), "%s/%s", folder, names[md.region]);
+	sharedBram = load;
+	FILE* file = fopen(path, load ? "rb" : "wb");
+	if (!file) {
+		return;
+	}
+	if (load) {
+		size_t read = fread(bram, 1, size, file);
+		(void) read;
+	} else {
+		fwrite(bram, 1, size, file);
+	}
+	fclose(file);
+}
+
+// Where the Mega CD's and 32X's memories are, by the 68000's or the SH-2s' addresses, for achievements
+// (the Mega CD's program RAM above them all, at $80020000, so that all of it can be reached).
+static void giveMemoryMaps(void) {
+	const u64 flags = RETRO_MEMDESC_SYSTEM_RAM;
+	if (systemKind == SYSTEM_MCD) {
+		static struct retro_memory_descriptor descriptors[3];
+		descriptors[0] = (struct retro_memory_descriptor) {flags, md.cpu.ram, 0, 0xff0000, 0, 0, sizeof(md.cpu.ram), "68KRAM"};
+		descriptors[1] = (struct retro_memory_descriptor) {flags, mcd.pram, 0, 0x80020000, 0, 0, sizeof(mcd.pram), "PRGRAM"};
+		descriptors[2] = (struct retro_memory_descriptor) {flags, mcd.wram, 0, 0x200000, 0, 0, sizeof(mcd.wram), "WORDRAM"};
+		struct retro_memory_map map = {descriptors, 3};
+		environment(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &map);
+	} else if (systemKind == SYSTEM_32X) {
+		static struct retro_memory_descriptor descriptors[2];
+		descriptors[0] = (struct retro_memory_descriptor) {flags, md.cpu.ram, 0, 0xff0000, 0, 0, sizeof(md.cpu.ram), "68KRAM"};
+		descriptors[1] = (struct retro_memory_descriptor) {flags, m32x.sdram, 0, 0x06000000, 0, 0, sizeof(m32x.sdram), "SDRAM"};
+		struct retro_memory_map map = {descriptors, 2};
+		environment(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &map);
+	}
+}
+
 bool retro_load_game(const struct retro_game_info* info) {
 	if (!info || !info->path) {
 		return false;
 	}
 	readOptions();
 	snprintf(gamePath, sizeof(gamePath), "%s", info->path);
+	// a folder named like its playlist, with the playlist inside it
+	struct stat folder;
+	if (hasExtension(gamePath, "m3u") && !stat(gamePath, &folder) && S_ISDIR(folder.st_mode)) {
+		const char* slash = strrchr(info->path, '/');
+		snprintf(gamePath, sizeof(gamePath), "%s/%s", info->path, slash ? slash + 1 : info->path);
+	}
 	enum retro_pixel_format format = RETRO_PIXEL_FORMAT_RGB565;
 	if (!environment(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format)) {
 		return false;
@@ -798,7 +1773,14 @@ bool retro_load_game(const struct retro_game_info* info) {
 		framesPerSecond = ms.region == MS_PAL ? 3546895.0 / (228.0 * 313.0) : 3579545.0 / (228.0 * 262.0);
 	}
 	makeColors();
-	environment(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) (megaDrive ? mdDescriptors : msDescriptors));
+	previousWidth = previousHeight = 0;
+	environment(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) (megaDrive ? mdDescriptors : systemKind == SYSTEM_SG || systemKind == SYSTEM_SC ? sgDescriptors : msDescriptors));
+	giveControllerInfo();
+	if (systemKind == SYSTEM_MCD && optionIs(environment, "armgen_cd_bram", "Per BIOS")) {
+		biosBram(true);
+	}
+	applyGains();
+	giveMemoryMaps();
 	loaded = true;
 	return true;
 }
@@ -809,6 +1791,15 @@ bool retro_load_game_special(unsigned type, const struct retro_game_info* info, 
 }
 
 void retro_unload_game(void) {
+	vgmStop();
+	memset(cheatOn, 0, sizeof(cheatOn));
+	patchCount = cheatCount = 0;
+	if (sharedBram) {
+		biosBram(false);
+	}
+	if (systemKind == SYSTEM_MCD) {
+		closeDiscs();
+	}
 	if (systemKind == SYSTEM_MS || systemKind == SYSTEM_GG) {
 		msUnload();
 	} else if (systemKind == SYSTEM_SG || systemKind == SYSTEM_SC) {
@@ -831,9 +1822,23 @@ unsigned retro_get_region(void) {
 void retro_run(void) {
 	bool updated = false;
 	if (environment(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated) {
+		optionsForget();
 		readOptions();
+		applyGains();
+		if (loaded) {
+			plugDevices();
+		}
 	}
 	readPads();
+	writeCheats();
+	if (vgmWanted != (vgm != NULL)) {
+		if (vgmWanted) {
+			vgmStart();
+			vgmWanted = vgm != NULL;
+		} else {
+			vgmStop();
+		}
+	}
 	if (systemKind == SYSTEM_MS || systemKind == SYSTEM_GG) {
 		msRunFrame();
 	} else if (systemKind == SYSTEM_SG || systemKind == SYSTEM_SC) {
@@ -841,9 +1846,22 @@ void retro_run(void) {
 	} else {
 		mdRunFrame();
 	}
+	if (vgm) {
+		vgmFrameStart += 44100.0 / framesPerSecond;
+	}
 	struct Shown shown = drawPicture();
-	giveGeometry(&shown);
-	videoRefresh(output, shown.width, shown.height, OUTPUT_WIDTH * sizeof(u16));
+	if (lcdGhosting) {
+		ghost(&shown);
+	}
+	if (crosshair && plugged[0] == MS_DEVICE_LIGHT_PHASER && (systemKind == SYSTEM_MS)) {
+		drawCrosshair(&shown);
+	}
+	double ratio = aspect == 1 ? 4.0 / 3.0 : aspect == 2 ? (double) shown.width / shown.height : shown.aspect;
+	if (ntscFilter != COMPOSITE_OFF) {
+		filterPicture(&shown);
+	}
+	giveGeometry(shown.width, shown.height, ratio);
+	videoRefresh(shown.pixels, shown.width, shown.height, shown.pitch);
 	soundFrame();
 }
 
@@ -923,6 +1941,7 @@ bool retro_unserialize(const void* data, size_t size) {
 	}
 	const u8* state = (const u8*) data + 8;
 	mixerLoad(state + length);
+	previousWidth = previousHeight = 0;  // no ghost of a frame from before
 	if (systemKind == SYSTEM_MS || systemKind == SYSTEM_GG) {
 		return msStateLoad(state, (size_t) length);
 	}
@@ -933,10 +1952,21 @@ bool retro_unserialize(const void* data, size_t size) {
 }
 
 void retro_cheat_reset(void) {
+	memset(cheatOn, 0, sizeof(cheatOn));
+	if (loaded) {
+		applyCheats();
+	}
 }
 
 void retro_cheat_set(unsigned index, bool enabled, const char* code) {
-	(void) index, (void) enabled, (void) code;
+	if (index >= CHEATS_MOST || !code) {
+		return;
+	}
+	snprintf(cheatText[index], sizeof(cheatText[index]), "%s", code);
+	cheatOn[index] = enabled;
+	if (loaded) {
+		applyCheats();
+	}
 }
 
 void* retro_get_memory_data(unsigned id) {
@@ -946,7 +1976,7 @@ void* retro_get_memory_data(unsigned id) {
 			return msSaveMemory(&size);
 		}
 		if (systemKind == SYSTEM_MCD) {
-			return mdBackupRam(&size);
+			return sharedBram ? NULL : mdBackupRam(&size);
 		}
 		if (systemKind == SYSTEM_MD || systemKind == SYSTEM_32X) {
 			return mdSaveMemory(&size);
@@ -971,7 +2001,7 @@ size_t retro_get_memory_size(unsigned id) {
 	if (id == RETRO_MEMORY_SAVE_RAM) {
 		if (systemKind == SYSTEM_MS || systemKind == SYSTEM_GG) {
 			msSaveMemory(&size);
-		} else if (systemKind == SYSTEM_MCD) {
+		} else if (systemKind == SYSTEM_MCD && !sharedBram) {
 			mdBackupRam(&size);
 		} else if (systemKind == SYSTEM_MD || systemKind == SYSTEM_32X) {
 			mdSaveMemory(&size);
