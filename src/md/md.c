@@ -191,6 +191,9 @@ static void realtecWrite(unsigned upper, u32 address, u16 data) {
 
 static u16 cartRead(unsigned upper, unsigned lower, u32 address, u16 data) {
 	const struct MdCart* c = &md.cart;
+	if (c->replayRom && !c->replayGame && address < 0x10000) {
+		return c->replayRom[address >> 1 & 0x3fff];
+	}
 	if (c->board == MD_BOARD_REALTEC) {
 		return realtecRead(address, data);
 	}
@@ -239,8 +242,51 @@ static u16 cartRead(unsigned upper, unsigned lower, u32 address, u16 data) {
 	return c->rom[offset >> 1 & c->romMask];
 }
 
+// The Action Replay's patches put into the game's ROM, or taken out (in reverse, for patches to one word).
+static void replayPatch(bool on) {
+	struct MdCart* c = &md.cart;
+	if (on == c->replayPatched) {
+		return;
+	}
+	for (int n = on ? 0 : 3; n >= 0 && n < 4; n += on ? 1 : -1) {
+		u16* word = &c->rom[c->replayAddress[n] & c->romMask];
+		if (on) {
+			static const u8 data[4] = {0, 4, 7, 10};
+			c->replayOld[n] = *word;
+			*word = c->replayRegs[data[n]];
+		} else {
+			*word = c->replayOld[n];
+		}
+	}
+	c->replayPatched = on;
+}
+
+static void replayWrite(u32 address, u16 data) {
+	struct MdCart* c = &md.cart;
+	if ((address & 0xffff) >> 1 > 12) {
+		return;
+	}
+	c->replayRegs[(address & 0xffff) >> 1] = data;
+	if (c->replayRegs[3] == 0xffff) {
+		// the game started from the menu: the patches as they are now
+		static const u8 low[4] = {1, 5, 8, 11};
+		replayPatch(false);
+		for (int n = 0; n < 4; ++n) {
+			c->replayAddress[n] = c->replayRegs[low[n]] | (u32) (c->replayRegs[low[n] + 1] & 0x3f00) << 8;
+		}
+		replayPatch(c->replaySwitch);
+		c->replayGame = 1;
+	}
+}
+
 static void cartWrite(unsigned upper, unsigned lower, u32 address, u16 data) {
 	struct MdCart* c = &md.cart;
+	if (c->replayRom && address >= 0x10000 && address < 0x20000) {
+		if (upper && lower) {
+			replayWrite(address, data);
+		}
+		return;
+	}
 	if (c->board == MD_BOARD_REALTEC) {
 		realtecWrite(upper, address, data);
 		return;
@@ -825,6 +871,11 @@ void mdRunFrame(void) {
 
 void mdPower(bool reset) {
 	cartPower();
+	if (!reset && md.cart.replayRom) {
+		replayPatch(false);
+		memset(md.cart.replayRegs, 0, sizeof(md.cart.replayRegs));
+		md.cart.replayGame = 0;
+	}
 	mdMegasdPower();
 	if (md.mega32X) {
 		m32xPower(reset);
@@ -1192,6 +1243,45 @@ static void identifyStorage32x(const u8* rom, size_t size) {
 
 static int padTypes[2] = {MD_PAD_CONTROL, MD_PAD_CONTROL};
 
+// The pads that keep time of their own (six buttons, the mouse) in the threads, and no others.
+static void padThreads(void) {
+	for (int port = 0; port < 2; ++port) {
+		struct Thread* t = &md.padThread[port];
+		int device = md.ports[port].device;
+		bool listed = false;
+		for (u32 n = 0; n < md.threadCount; ++n) {
+			listed |= md.threads[n] == t;
+			md.threads[n] = md.threads[n] == t && device != MD_PAD_FIGHTING && device != MD_PAD_MOUSE ? NULL : md.threads[n];
+		}
+		if ((device == MD_PAD_FIGHTING || device == MD_PAD_MOUSE) && !listed && md.threadCount < sizeof(md.threads) / sizeof(md.threads[0])) {
+			threadFrequency(t, device == MD_PAD_MOUSE ? 2000000 : 1000000);
+			t->clock = md.cpuThread.clock;
+			md.threads[md.threadCount++] = t;
+		}
+	}
+}
+
+bool mdActionReplay(const u8* rom, size_t size) {
+	struct MdCart* c = &md.cart;
+	if (size != 32 << 10 || memcmp(&rom[0x120], "ACTION REPLAY   ", 16) || c->board != MD_BOARD_STANDARD || md.mega32X || md.megaCD) {
+		return false;
+	}
+	c->replayRom = malloc(sizeof(u16) * (16 << 10));
+	for (u32 n = 0; n < 16 << 10; ++n) {
+		c->replayRom[n] = (u16) (rom[n * 2] << 8 | rom[n * 2 + 1]);
+	}
+	mdPower(false);
+	return true;
+}
+
+void mdActionReplaySwitch(bool on) {
+	struct MdCart* c = &md.cart;
+	c->replaySwitch = on;
+	if (c->replayGame) {
+		replayPatch(on);
+	}
+}
+
 bool mdLockOn(const u8* top, size_t topSize, const u8* chip, size_t chipSize) {
 	struct MdCart* c = &md.cart;
 	if (topSize != 2 << 20 || c->board != MD_BOARD_STANDARD || c->romSize > 1 << 20 || md.mega32X || md.megaCD) {
@@ -1255,22 +1345,7 @@ void mdPlug(int port, int device) {
 	if (device == MD_PAD_TEAM_PLAYER) {
 		p->th = p->tr = 1;
 	}
-	struct Thread* t = &md.padThread[port & 1];
-	if (device != MD_PAD_FIGHTING && device != MD_PAD_MOUSE) {
-		for (u32 n = 0; n < md.threadCount; ++n) {
-			md.threads[n] = md.threads[n] == t ? NULL : md.threads[n];
-		}
-	} else {
-		threadFrequency(t, device == MD_PAD_MOUSE ? 2000000 : 1000000);
-		bool listed = false;
-		for (u32 n = 0; n < md.threadCount; ++n) {
-			listed |= md.threads[n] == t;
-		}
-		if (!listed && md.threadCount < sizeof(md.threads) / sizeof(md.threads[0])) {
-			t->clock = md.cpuThread.clock;
-			md.threads[md.threadCount++] = t;
-		}
-	}
+	padThreads();
 }
 
 
@@ -1373,14 +1448,21 @@ bool mdStateLoad(const u8* state, size_t size) {
 	    || (rows && (u64) last * MD_SCREEN_WIDTH >= (u64) MD_SCREEN_WIDTH * md.rows)) {
 		return false;
 	}
+	replayPatch(false);  // the ROM as it was, for the state's own patches
 	struct Md live = md;
 	memcpy(&md, at, sizeof(md));
 	at += sizeof(md);
-	md.cart.rom = live.cart.rom, md.cart.ram = live.cart.ram, md.cart.m24c = live.cart.m24c, md.cart.upmem = live.cart.upmem;
+	md.cart.rom = live.cart.rom, md.cart.ram = live.cart.ram, md.cart.m24c = live.cart.m24c, md.cart.upmem = live.cart.upmem, md.cart.replayRom = live.cart.replayRom;
+	if (md.cart.replayPatched) {
+		md.cart.replayPatched = 0;
+		replayPatch(true);
+	}
 	md.megasd.disc = live.megasd.disc;
 	md.canvas = live.canvas, md.picture = live.picture, md.shown = live.shown;
 	md.held = live.held, md.heldCount = live.heldCount, md.heldAt = live.heldAt, md.heldCapacity = live.heldCapacity;
 	memcpy(md.threads, live.threads, sizeof(md.threads));
+	md.threadCount = live.threadCount;
+	padThreads();  // for the devices in the state
 	md.trace = live.trace, md.psgSample = live.psgSample, md.opn2Sample = live.opn2Sample, md.megasdSample = live.megasdSample;
 	memcpy(md.pads, live.pads, sizeof(md.pads));
 	if (md.megaCD) {
@@ -1583,6 +1665,7 @@ void mdUnload(void) {
 	}
 	free(md.cart.rom);
 	free(md.cart.upmem);
+	free(md.cart.replayRom);
 	free(md.cart.ram);
 	free(md.cart.m24c);
 	free(md.canvas);

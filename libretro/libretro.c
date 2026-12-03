@@ -131,10 +131,13 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"consoles that check for the licence show it. Changing it restarts the game.",
 		NULL, "system", { { "Off", NULL }, { "On", NULL }, { NULL, NULL } }, "Off" },
 	{ "armgen_lock_on", "Lock-On Cartridge", NULL,
-		"A Mega Drive game played under a lock-on cartridge, as the console sees the two stacked: the "
-		"lock-on cartridge's ROM as sk.bin in the system folder, and its second chip as sk2chip.bin for the "
-		"game that uses it. Changing it restarts the game.",
-		NULL, "system", { { "Off", NULL }, { "On", NULL }, { NULL, NULL } }, "Off" },
+		"A Mega Drive game played under a cartridge plugged in on top: a lock-on cartridge (its ROM as "
+		"sk.bin in the system folder, and its second chip as sk2chip.bin for the game that uses it), or an "
+		"Action Replay (areplay.bin), whose menu comes first. Changing it restarts the game.",
+		NULL, "system", { { "Off", NULL }, { "On", "Lock-on cartridge (sk.bin)" }, { "Action Replay", "Action Replay (areplay.bin)" }, { NULL, NULL } }, "Off" },
+	{ "armgen_replay_switch", "Action Replay Switch", NULL,
+		"The Action Replay's switch: the codes entered in its menu are in the game while it is On.",
+		NULL, "system", { { "On", NULL }, { "Off", NULL }, { NULL, NULL } }, "On" },
 	{ "armgen_cd_bram", "Mega CD Backup RAM", NULL,
 		"The Mega CD's own save memory kept for each game, or one for each BIOS region shared by every "
 		"game (scd_U.brm, scd_E.brm or scd_J.brm in the save folder), as the console has it. Changing it "
@@ -230,7 +233,7 @@ static int audioFilter;  // 0 off, 1 low-pass, 2 EQ
 static double lowpass, eqLow = 1, eqMid = 1, eqHigh = 1, paddleSpeed = 1;
 static u8 psgGains[4], fmGains[6], opllGains[9];
 static bool sixButtons = true;
-static bool vgmWanted;
+static bool vgmWanted, replaySwitch = true;
 
 static int percent(const char* key) {
 	return optionChoice(environment, key, percents, sizeof(percents) / sizeof(percents[0]), 100);
@@ -261,6 +264,7 @@ static void readOptions(void) {
 	paddleSpeed = percent("armgen_paddle_speed") / 100.0;
 	sixButtons = !optionIs(environment, "armgen_pad", "3-Button");
 	vgmWanted = optionIs(environment, "armgen_vgm", "On");
+	replaySwitch = !optionIs(environment, "armgen_replay_switch", "Off");
 	static const char* const psgKeys[] = {"armgen_psg_0", "armgen_psg_1", "armgen_psg_2", "armgen_psg_3"};
 	static const char* const fmKeys[] = {"armgen_fm_0", "armgen_fm_1", "armgen_fm_2", "armgen_fm_3", "armgen_fm_4", "armgen_fm_5"};
 	static const char* const opllKeys[] = {"armgen_opll_0", "armgen_opll_1", "armgen_opll_2", "armgen_opll_3", "armgen_opll_4",
@@ -278,6 +282,9 @@ static void readOptions(void) {
 
 // The chips' channels at the volumes chosen (100% leaves the sound as the chips make it).
 static void applyGains(void) {
+	if (megaDrive() && md.cart.replayRom && md.cart.replaySwitch != replaySwitch) {
+		mdActionReplaySwitch(replaySwitch);
+	}
 	if (systemKind == SYSTEM_MS || systemKind == SYSTEM_GG) {
 		memcpy(ms.psg.chip.gain, psgGains, 4);
 		memcpy(ms.opll.chip.gain, opllGains, 9);
@@ -1670,6 +1677,14 @@ static bool loadMd(void) {
 		}
 		free(top), free(chip);
 	}
+	if (optionIs(environment, "armgen_lock_on", "Action Replay")) {
+		size_t size = 0;
+		u8* rom = systemFile("areplay.bin", &size);
+		if (!rom || !mdActionReplay(rom, size)) {
+			loadError("The Action Replay needs its 32 KiB ROM as areplay.bin in the system folder.");
+		}
+		free(rom);
+	}
 	return true;
 }
 
@@ -1988,13 +2003,17 @@ bool retro_unserialize(const void* data, size_t size) {
 	const u8* state = (const u8*) data + 8;
 	mixerLoad(state + length);
 	previousWidth = previousHeight = 0;  // no ghost of a frame from before
-	if (systemKind == SYSTEM_MS || systemKind == SYSTEM_GG) {
-		return msStateLoad(state, (size_t) length);
-	}
 	if (systemKind == SYSTEM_SG || systemKind == SYSTEM_SC) {
 		return sgStateLoad(state, (size_t) length);
 	}
-	return mdStateLoad(state, (size_t) length);
+	bool ok = systemKind == SYSTEM_MS || systemKind == SYSTEM_GG ? msStateLoad(state, (size_t) length) : mdStateLoad(state, (size_t) length);
+	for (int n = 0; n < 2; ++n) {
+		plugged[n] = megaDrive() ? md.ports[n].device : ms.device[n].type;  // the devices in the state
+	}
+	if (megaDrive() && md.cart.replayRom) {
+		mdActionReplaySwitch(replaySwitch);
+	}
+	return ok;
 }
 
 void retro_cheat_reset(void) {

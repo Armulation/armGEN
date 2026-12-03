@@ -217,6 +217,14 @@ struct MdCart {
 	u8 ramEnable, ramWritable, eepromEnable;
 	u8 board;        // MD_BOARD_*
 	u16* upmem;      // a lock-on cartridge's second ROM, at $300000 while $a130f1 bit 0 is set
+	// An Action Replay plugged in on top: its ROM (32 KiB, twice over) at $000000 until its menu starts
+	// the game, its registers (word writes at $010000: four patches of a data word and a 23-bit word
+	// address, and the mode at 3), and its switch; the ROM words its patches replaced.
+	u16* replayRom;
+	u16 replayRegs[13];
+	u8 replayGame, replaySwitch, replayPatched;
+	u32 replayAddress[4];
+	u16 replayOld[4];
 	struct M24c* m24c;  // the save EEPROM, if there is one
 	u8 rsda, wsda, wscl;
 	u8 jcartSelect;
@@ -372,6 +380,10 @@ void mdSetPads(int first, int second);
 // repeated) at $200000, and its second ROM (256 KiB, optional) at $300000 while $a130f1 bit 0 is set.
 // Not in ares. False (and the game alone) if the game is too big or on a board of its own.
 bool mdLockOn(const u8* top, size_t topSize, const u8* chip, size_t chipSize);
+// An Action Replay (its 32 KiB ROM) plugged in on top of the game loaded, and its switch: the codes
+// entered in its menu are in the game while it is on. Not in ares.
+bool mdActionReplay(const u8* rom, size_t size);
+void mdActionReplaySwitch(bool on);
 // A different device (MD_PAD_*) plugged into a port of the game running now.
 void mdPlug(int port, int device);
 // What a game keeps when the power is off: the cartridge's save RAM or EEPROM, and a Mega CD's backup RAM
