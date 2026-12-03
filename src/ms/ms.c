@@ -79,6 +79,7 @@ static void opllRun(void) {
 }
 
 static bool deviceTimed(int type);
+static void deviceThreads(void);
 static void deviceRun(int n);
 
 // The CPU's clock moved on, and every other part caught up, in the order ares's scheduler has them.
@@ -769,6 +770,7 @@ bool msStateLoad(const u8* state, size_t size) {
 	at += sizeof(ms) - after;
 	ms.canvas = canvas, ms.picture = picture, ms.cart.rom = rom, ms.cart.ram = ram, ms.bios.rom = bios;
 	memcpy(ms.threads, threads, sizeof(threads));
+	deviceThreads();  // for the devices in the state
 	ms.psgSample = psgSample, ms.opllSample = opllSample;
 	ms.vdp.dac.output = h.output == ~0u ? NULL : ms.canvas + h.output;
 	memcpy(ms.cart.ram, at, h.ram);
@@ -798,32 +800,35 @@ static void deviceInit(int n, int type) {
 	}
 }
 
+// The devices that keep time of their own in the threads (in a free place), and no others.
+static void deviceThreads(void) {
+	static const double rates[] = {[MS_DEVICE_PADDLE] = 18000, [MS_DEVICE_SPORTS_PAD] = 1000000, [MS_DEVICE_MD_FIGHTING_PAD] = 1000000, [MS_DEVICE_MOUSE] = 2000000};
+	for (int n = 0; n < 2; ++n) {
+		struct Thread* t = &ms.deviceThread[n];
+		bool timed = deviceTimed(ms.device[n].type), listed = false;
+		u32 free = 6;
+		for (u32 k = 0; k < 6; ++k) {
+			listed |= ms.threads[k] == t;
+			ms.threads[k] = ms.threads[k] == t && !timed ? NULL : ms.threads[k];
+			free = !ms.threads[k] && free == 6 ? k : free;
+		}
+		if (timed && !listed && free < 6) {
+			threadFrequency(t, rates[ms.device[n].type]);
+			t->clock = ms.cpuThread.clock;
+			ms.threads[free] = t;
+		}
+	}
+}
+
 void msPlug(int port, int device) {
 	int n = port & 1;
 	if (ms.device[n].type == device || ms.model == MS_GAME_GEAR) {
 		return;
 	}
 	deviceInit(n, device);
-	if (!deviceTimed(device)) {
-		for (u32 k = 0; k < 6; ++k) {
-			ms.threads[k] = ms.threads[k] == &ms.deviceThread[n] ? NULL : ms.threads[k];
-		}
-	} else {
-		static const double rates[] = {[MS_DEVICE_PADDLE] = 18000, [MS_DEVICE_SPORTS_PAD] = 1000000, [MS_DEVICE_MD_FIGHTING_PAD] = 1000000, [MS_DEVICE_MOUSE] = 2000000};
-		struct Thread* t = &ms.deviceThread[n];
-		threadFrequency(t, rates[device]);
-		bool listed = false;
-		u32 free = 6;
-		for (u32 k = 0; k < 6; ++k) {
-			listed |= ms.threads[k] == t;
-			free = !ms.threads[k] && free == 6 ? k : free;
-		}
-		if (!listed && free < 6) {
-			t->clock = ms.cpuThread.clock;
-			ms.threads[free] = t;
-		}
-	}
+	deviceThreads();
 }
+
 static u8* biosBytes;
 static size_t biosSize;
 
