@@ -61,6 +61,8 @@ struct Sg {
 	u8 region;
 	double colorburst;
 	struct Thread cpuThread, vdpThread, psgThread;
+	// The clock past which the VDP, left behind the Z80 while nothing could see it, has to be run (vdp.c).
+	u64 vdpHorizon;
 
 	struct Z80 z80;
 	u8 ram[1024];

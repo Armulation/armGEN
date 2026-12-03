@@ -199,7 +199,17 @@ static void frame(void) {
 	}
 }
 
-// Until the VDP is ahead of the Z80: it can stop after each pixel.
+// Where the VDP stopped, the clock before which it does nothing anything else could see: the frame and
+// its interrupt come when the line counter reaches 192, and up to then it only draws (stage 1: two
+// clocks a pixel, stage 2: 172 more; a line not drawn is 684).
+static u64 quietUntil(void) {
+	u32 clocks = v.stage == 1 ? 2 * (256 - v.x) + 172 : v.stage == 2 ? 172 : 0;
+	clocks += 684 * ((191 + 262 - v.io.vcounter) % 262);
+	return sg.vdpThread.clock + sg.vdpThread.scalar * clocks;
+}
+
+// Until the VDP is ahead of the Z80: it can stop after each pixel. The Z80 may leave it behind until
+// quietUntil, unless it reads or writes it (sgVdpSync).
 void sgVdpRun(void) {
 	while (true) {
 		switch (v.stage) {
@@ -214,6 +224,7 @@ void sgVdpRun(void) {
 			sg.vdpThread.clock += sg.vdpThread.scalar * 684;
 			v.stage = 3;
 			if (sg.cpuThread.clock < sg.vdpThread.clock) {
+				sg.vdpHorizon = quietUntil();
 				return;
 			}
 			break;
@@ -226,6 +237,7 @@ void sgVdpRun(void) {
 				v.stage = 2;
 			}
 			if (sg.cpuThread.clock < sg.vdpThread.clock) {
+				sg.vdpHorizon = quietUntil();
 				return;
 			}
 			break;
@@ -233,6 +245,7 @@ void sgVdpRun(void) {
 			sg.vdpThread.clock += sg.vdpThread.scalar * 172;
 			v.stage = 3;
 			if (sg.cpuThread.clock < sg.vdpThread.clock) {
+				sg.vdpHorizon = quietUntil();
 				return;
 			}
 			break;
@@ -254,7 +267,17 @@ void sgVdpRun(void) {
 
 // The ports.
 
+// The VDP brought to where ares would have it, before the Z80 reads or writes it, and kept in step until
+// it runs again.
+static void sgVdpSync(void) {
+	if (sg.vdpThread.clock < sg.cpuThread.clock) {
+		sgVdpRun();
+	}
+	sg.vdpHorizon = 0;
+}
+
 u8 sgVdpStatus(void) {
+	sgVdpSync();
 	v.io.controlLatch = 0;
 	u8 data = (u8) (v.sprite.io.overflowIndex | v.sprite.io.collision << 5 | v.sprite.io.overflow << 6 | v.irqFrame.pending << 7);
 	v.sprite.io.overflowIndex = 31;
@@ -272,6 +295,7 @@ static inline u32 nextAddress(void) {
 }
 
 u8 sgVdpDataRead(void) {
+	sgVdpSync();
 	v.io.controlLatch = 0;
 	u32 address = nextAddress();
 	u8 data = v.io.vramLatch;
@@ -280,11 +304,13 @@ u8 sgVdpDataRead(void) {
 }
 
 void sgVdpDataWrite(u8 data) {
+	sgVdpSync();
 	v.io.controlLatch = 0;
 	v.vram[nextAddress()] = data;
 }
 
 void sgVdpControl(u8 data) {
+	sgVdpSync();
 	if (!v.io.controlLatch) {
 		v.io.controlValue = (u16) ((v.io.controlValue & 0xff00) | data);
 		v.io.controlLatch = 1;

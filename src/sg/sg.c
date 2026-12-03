@@ -35,7 +35,7 @@ static void psgRun(void) {
 // The Z80's clock moved on, and the others catch up, in the order ares's scheduler has them.
 static inline void cpuStep(u32 clocks) {
 	sg.cpuThread.clock += sg.cpuThread.scalar * clocks;
-	if (sg.vdpThread.clock < sg.cpuThread.clock) {
+	if (sg.vdpThread.clock < sg.cpuThread.clock && sg.cpuThread.clock > sg.vdpHorizon) {
 		sgVdpRun();
 	}
 	if (sg.psgThread.clock < sg.cpuThread.clock) {
@@ -232,6 +232,7 @@ void sgPower(void) {
 	// Each part's clock starts at its place in ares's scheduler.
 	sg.cpuThread.clock = 0;
 	sg.vdpThread.clock = 1;
+	sg.vdpHorizon = 0;
 	sg.psgThread.clock = 2;
 }
 
