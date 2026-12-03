@@ -10,6 +10,13 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__SSE2__) && !defined(ARMGEN_SCALAR)
+#define VDP_SSE2
+#include <emmintrin.h>
+#elif defined(__ARM_NEON) && !defined(ARMGEN_SCALAR)
+#define VDP_NEON
+#include <arm_neon.h>
+#endif
 
 // Yamaha YM7101, ares's (ares/md/vdp), with the SN76489 inside it.
 
@@ -596,6 +603,41 @@ static void layerMappingFetch(struct MdLayer* layer, i32 mappingIndex) {
 	}
 }
 
+// Sixteen pixels from a row's colours and extras, the first in the top four bits of each: the colour,
+// with the palette if it isn't 0, and the priority in bit 7.
+static inline void unpackRow(u8* out, u64 colors, u64 extras) {
+#if defined(VDP_SSE2)
+	const __m128i low = _mm_set1_epi8(0x0f);
+	__m128i x = _mm_cvtsi64_si128((long long) __builtin_bswap64(colors));
+	__m128i c = _mm_unpacklo_epi8(_mm_and_si128(_mm_srli_epi16(x, 4), low), _mm_and_si128(x, low));
+	x = _mm_cvtsi64_si128((long long) __builtin_bswap64(extras));
+	__m128i e = _mm_unpacklo_epi8(_mm_and_si128(_mm_srli_epi16(x, 4), low), _mm_and_si128(x, low));
+	__m128i solid = _mm_andnot_si128(_mm_cmpeq_epi8(c, _mm_setzero_si128()), _mm_set1_epi8(-1));
+	__m128i palette = _mm_and_si128(_mm_slli_epi16(_mm_and_si128(e, _mm_set1_epi8(3)), 4), solid);
+	__m128i priority = _mm_slli_epi16(_mm_and_si128(e, _mm_set1_epi8(4)), 5);
+	_mm_storeu_si128((__m128i*) out, _mm_or_si128(_mm_or_si128(c, palette), priority));
+#elif defined(VDP_NEON)
+	uint8x8_t x = vcreate_u8(__builtin_bswap64(colors));
+	uint8x8x2_t cz = vzip_u8(vshr_n_u8(x, 4), vand_u8(x, vdup_n_u8(0x0f)));
+	uint8x16_t c = vcombine_u8(cz.val[0], cz.val[1]);
+	x = vcreate_u8(__builtin_bswap64(extras));
+	uint8x8x2_t ez = vzip_u8(vshr_n_u8(x, 4), vand_u8(x, vdup_n_u8(0x0f)));
+	uint8x16_t e = vcombine_u8(ez.val[0], ez.val[1]);
+	uint8x16_t palette = vandq_u8(vshlq_n_u8(vandq_u8(e, vdupq_n_u8(3)), 4), vtstq_u8(c, c));
+	uint8x16_t priority = vshlq_n_u8(vandq_u8(e, vdupq_n_u8(4)), 5);
+	vst1q_u8(out, vorrq_u8(vorrq_u8(c, palette), priority));
+#else
+	for (i32 index = 15; index >= 0; --index) {
+		u32 color = (u32) (colors >> index * 4) & 15;
+		u32 extra = (u32) (extras >> index * 4) & 15;
+		if (color) {
+			color |= (extra & 3) << 4;
+		}
+		*out++ = (u8) (color | (extra & 4) << 5);
+	}
+#endif
+}
+
 static void layerPatternFetch(struct MdLayer* layer, u32 patternIndex) {
 	if (!displayEnable()) {
 		slot();
@@ -617,14 +659,7 @@ static void layerPatternFetch(struct MdLayer* layer, u32 patternIndex) {
 			// The sixteen pixels are the 64 bits from the fine scroll up.
 			u64 colors = fine ? layer->colors.lo >> fine * 4 | layer->colors.hi << (64 - fine * 4) : layer->colors.lo;
 			u64 extras = fine ? layer->extras.lo >> fine * 4 | layer->extras.hi << (64 - fine * 4) : layer->extras.lo;
-			for (i32 index = 15; index >= 0; --index) {
-				u32 color = (u32) (colors >> index * 4) & 15;
-				u32 extra = (u32) (extras >> index * 4) & 15;
-				if (color) {
-					color |= (extra & 3) << 4;
-				}
-				layer->pixels[pixelCount++] = (struct MdPixel) {(u8) color, (u8) (extra >> 2 & 1), 0};
-			}
+			unpackRow(&layer->pixels[pixelCount], colors, extras);
 			return;
 		}
 		for (i32 index = 15; index >= 0; --index) {
@@ -641,7 +676,7 @@ static void layerPatternFetch(struct MdLayer* layer, u32 patternIndex) {
 			if (color) {
 				color |= (extra & 3) << 4;
 			}
-			layer->pixels[pixelCount++] = (struct MdPixel) {(u8) color, (u8) (extra >> 2 & 1), 0};
+			layer->pixels[pixelCount++] = (u8) (color | (extra & 4) << 5);
 		}
 	}
 }
@@ -674,7 +709,7 @@ static void spriteBegin(void) {
 
 static void spriteEnd(void) {
 	for (int n = 0; n < 512; ++n) {
-		v.sprite.pixels[n].color = 0;
+		v.sprite.pixels[n] &= 0x80;
 	}
 	v.sprite.visibleLink = 0;
 	v.sprite.visibleCount = 0;
@@ -762,14 +797,14 @@ static void spritePatternFetch(void) {
 					u32 at = (object->x + v.sprite.patternSlice * 8u + index - 128) & 0x1ff;
 					u32 color = data >> 28;
 					data <<= 4;
-					if (v.sprite.pixels[at].color & 0xf) {
+					if (v.sprite.pixels[at] & 0xf) {
 						if (color) {
 							v.sprite.collision = 1;
 						}
 					} else {
 						// A transparent pixel is written too (its palette shows in shadow/highlight).
 						color |= (u32) object->palette << 4;
-						v.sprite.pixels[at] = (struct MdPixel) {(u8) color, object->priority, 0};
+						v.sprite.pixels[at] = (u8) (color | object->priority << 7);
 					}
 				}
 				if (object->x) {
@@ -835,6 +870,10 @@ static inline void dacOutput(bool wide, u32 color) {
 	v.dac.active += 5;
 }
 
+static inline struct MdPixel pixelOf(u8 p) {
+	return (struct MdPixel) {(u8) (p & 0x3f), (u8) (p >> 7), 0};
+}
+
 static inline bool pixelSolid(const struct MdPixel* p) {
 	return p->color & 0xf;
 }
@@ -843,20 +882,67 @@ static inline bool pixelAbove(const struct MdPixel* p) {
 	return p->priority == 1 && pixelSolid(p);
 }
 
-// A column's sixteen pixels as dacPixel draws them when neither shadow and highlight nor a test mode is on.
+// A column's sixteen pixels as dacPixel draws them when neither shadow and highlight nor a test mode is on:
+// which of the two layers, the sprites and the backdrop shows in each, then its colour.
 static inline void dacColumn(bool wide, u32 x) {
-	const struct MdPixel* as = &v.layerA.pixels[16 + x];
-	const struct MdPixel* bs = &v.layerB.pixels[16 + x];
-	const struct MdPixel* ss = &v.sprite.pixels[x];
+	u8 index[16], backdrop[16];
+#if defined(VDP_SSE2) || defined(VDP_NEON)
+#if defined(VDP_SSE2)
+	typedef __m128i V;
+#define LOAD(p) _mm_loadu_si128((const __m128i*) (p))
+#define AND(p, q) _mm_and_si128(p, q)
+#define OR(p, q) _mm_or_si128(p, q)
+#define ANDNOT(p, q) _mm_andnot_si128(q, p)  // p and not q
+#define SOLID(p) _mm_xor_si128(_mm_cmpeq_epi8(_mm_and_si128(p, _mm_set1_epi8(0x0f)), _mm_setzero_si128()), _mm_set1_epi8(-1))
+#define HIGH(p) _mm_cmplt_epi8(p, _mm_setzero_si128())
+#define SET(n) _mm_set1_epi8((char) (n))
+#define STORE(p, q) _mm_storeu_si128((__m128i*) (p), q)
+#else
+	typedef uint8x16_t V;
+#define LOAD(p) vld1q_u8(p)
+#define AND(p, q) vandq_u8(p, q)
+#define OR(p, q) vorrq_u8(p, q)
+#define ANDNOT(p, q) vbicq_u8(p, q)
+#define SOLID(p) vtstq_u8(p, vdupq_n_u8(0x0f))
+#define HIGH(p) vtstq_u8(p, vdupq_n_u8(0x80))
+#define SET(n) vdupq_n_u8((u8) (n))
+#define STORE(p, q) vst1q_u8(p, q)
+#endif
+	V a = LOAD(&v.layerA.pixels[16 + x]), b = LOAD(&v.layerB.pixels[16 + x]), s = LOAD(&v.sprite.pixels[x]);
+	V aSolid = SOLID(a), bSolid = SOLID(b), sSolid = SOLID(s);
+	V aAbove = AND(aSolid, HIGH(a)), bAbove = AND(bSolid, HIGH(b)), sAbove = AND(sSolid, HIGH(s));
+	V useA = OR(aAbove, ANDNOT(aSolid, bAbove));
+	V useB = ANDNOT(bSolid, useA);
+	V useS = OR(sAbove, ANDNOT(ANDNOT(sSolid, bAbove), aAbove));
+	V shown = OR(AND(s, useS), ANDNOT(OR(AND(a, useA), AND(b, useB)), useS));
+	V none = ANDNOT(ANDNOT(ANDNOT(SET(-1), useS), useA), useB);
+	STORE(index, OR(ANDNOT(AND(shown, SET(0x3f)), none), AND(SET(v.io.backgroundColor & 0x3f), none)));
+	STORE(backdrop, AND(none, SET(1)));
+#undef LOAD
+#undef AND
+#undef OR
+#undef ANDNOT
+#undef SOLID
+#undef HIGH
+#undef SET
+#undef STORE
+#else
 	struct MdPixel g = {v.io.backgroundColor, 0, 1};
-	u32* out = &md.canvas[v.dac.active];
 	for (u32 n = 0; n < 16; ++n) {
-		const struct MdPixel* a = &as[n];
-		const struct MdPixel* b = &bs[n];
-		const struct MdPixel* s = &ss[n];
+		struct MdPixel pa = pixelOf(v.layerA.pixels[16 + x + n]), pb = pixelOf(v.layerB.pixels[16 + x + n]);
+		struct MdPixel ps = pixelOf(v.sprite.pixels[x + n]);
+		const struct MdPixel* a = &pa;
+		const struct MdPixel* b = &pb;
+		const struct MdPixel* s = &ps;
 		const struct MdPixel* bg = pixelAbove(a) || (pixelSolid(a) && !pixelAbove(b)) ? a : pixelSolid(b) ? b : &g;
 		const struct MdPixel* fg = pixelAbove(s) || (pixelSolid(s) && !pixelAbove(b) && !pixelAbove(a)) ? s : bg;
-		u32 color = (u32) fg->backdrop << 11 | 1 << 9 | cramColor(fg->color);
+		index[n] = fg->color & 0x3f;
+		backdrop[n] = fg->backdrop;
+	}
+#endif
+	u32* out = &md.canvas[v.dac.active];
+	for (u32 n = 0; n < 16; ++n) {
+		u32 color = (u32) backdrop[n] << 11 | 1 << 9 | cramColor(index[n]);
 		out[0] = color;
 		out[1] = color;
 		out[2] = color;
@@ -877,9 +963,9 @@ static inline void dacPixel(bool wide, bool draw, u32 x) {
 		return;
 	}
 	struct MdPixel g = {v.io.backgroundColor, 0, 1};
-	struct MdPixel a = v.layerA.pixels[16 + x];
-	struct MdPixel b = v.layerB.pixels[16 + x];
-	struct MdPixel s = v.sprite.pixels[x];
+	struct MdPixel a = pixelOf(v.layerA.pixels[16 + x]);
+	struct MdPixel b = pixelOf(v.layerB.pixels[16 + x]);
+	struct MdPixel s = pixelOf(v.sprite.pixels[x]);
 	if (v.dac.test.disableLayers == 1) {
 		if (v.dac.test.forceLayer == 1) {
 			g = s;

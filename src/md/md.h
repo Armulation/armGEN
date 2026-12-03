@@ -50,7 +50,7 @@ struct MdLayer {
 	struct {
 		u16 address, hmask, vmask, hscroll, vscroll;
 	} attributes;
-	struct MdPixel pixels[352];
+	u8 pixels[352];  // each: colour (palette and index) in bits 0-5, priority in bit 7
 	struct MdU128 colors, extras;
 	u8 windowed[2];
 	struct {
@@ -118,7 +118,7 @@ struct MdVdp {
 	struct {
 		u16 generatorAddress, nametableAddress;
 		u8 collision, overflow;
-		struct MdPixel pixels[512];
+		u8 pixels[512];  // as a layer's
 		struct {
 			u16 y;
 			u8 link, height, width;
