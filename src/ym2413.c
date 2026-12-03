@@ -227,6 +227,10 @@ static void reload(struct Ym2413* y, unsigned index) {
 	}
 }
 
+static inline int scaled(int value, u8 gain) {
+	return gain == 100 ? value : value * gain / 100;
+}
+
 int ym2413Clock(struct Ym2413* y) {
 	int melody = 0, rhythm = 0;
 	int const mask = -(1 << (12 - 9));
@@ -237,7 +241,7 @@ int ym2413Clock(struct Ym2413* y) {
 		operatorClock(&voice->modulator, clock, voice->modulator.phase >> 9, voice->feedback ? input : 0);
 		operatorClock(&voice->carrier, clock, voice->carrier.phase >> 9, voice->modulator.output * 2);
 		operatorSynchronize(&voice->carrier, true, &voice->modulator);
-		melody += mask & voice->carrier.output;
+		melody += scaled(mask & voice->carrier.output, y->gain[index]);
 	}
 	if (y->io.rhythmMode) {
 		struct Ym2413Voice* bass = &y->voices[6];
@@ -251,11 +255,11 @@ int ym2413Clock(struct Ym2413* y) {
 		operatorClock(&bass->modulator, clock, bass->modulator.phase >> 9, bass->feedback ? input : 0);
 		operatorClock(&bass->carrier, clock, bass->carrier.phase >> 9, bass->modulator.output * 2);
 		operatorSynchronize(&bass->carrier, true, &bass->modulator);
-		rhythm += mask & bass->carrier.output;
-		rhythm += mask & operatorClock(hihat, clock, m << 9 | (m ^ noise ? 52 : 208), 0);
-		rhythm += mask & operatorClock(tomtom, clock, tomtom->phase >> 9, 0);
-		rhythm += mask & operatorClock(snare, clock, (1 << ((int) BIT(snare->phase, 17) + 8)) ^ (noise << 8), 0);
-		rhythm += mask & operatorClock(cymbal, clock, m << 9 | 256, 0);
+		rhythm += scaled(mask & bass->carrier.output, y->gain[6]);
+		rhythm += scaled(mask & operatorClock(hihat, clock, m << 9 | (m ^ noise ? 52 : 208), 0), y->gain[7]);
+		rhythm += scaled(mask & operatorClock(tomtom, clock, tomtom->phase >> 9, 0), y->gain[8]);
+		rhythm += scaled(mask & operatorClock(snare, clock, (1 << ((int) BIT(snare->phase, 17) + 8)) ^ (noise << 8), 0), y->gain[7]);
+		rhythm += scaled(mask & operatorClock(cymbal, clock, m << 9 | 256, 0), y->gain[8]);
 		operatorSynchronize(hihat, false, NULL);
 		operatorSynchronize(snare, true, NULL);
 		operatorSynchronize(tomtom, true, NULL);
@@ -274,6 +278,9 @@ void ym2413Address(struct Ym2413* y, u8 data) {
 }
 
 void ym2413Write(struct Ym2413* y, u8 data) {
+	if (soundWrite) {
+		soundWrite(SOUND_YM2413, y->io.address, data);
+	}
 	unsigned const index = BITS(y->io.address, 0, 3) % 9;
 	struct Ym2413Voice* voice = &y->voices[index];
 	u8 const address = y->io.address;
@@ -346,6 +353,7 @@ void ym2413Power(struct Ym2413* y) {
 		}
 	}
 	memset(y, 0, sizeof(*y));
+	memset(y->gain, 100, sizeof(y->gain));
 	y->io.noise = 1;
 	for (unsigned n = 0; n < 9; ++n) {
 		y->voices[n].modulator.state = y->voices[n].carrier.state = RELEASE;

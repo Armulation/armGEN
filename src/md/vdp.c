@@ -1847,10 +1847,10 @@ void mdPsgRun(void) {
 			channels[0] = channels[1] = channels[2] = channels[3] = channels[v.psg.test.volumeChannel];
 		}
 		double output = 0.0;
-		output += v.psg.volume[channels[0]];
-		output += v.psg.volume[channels[1]];
-		output += v.psg.volume[channels[2]];
-		output += v.psg.volume[channels[3]];
+		output += sn76489Level(&v.psg.chip, v.psg.volume, channels, 0);
+		output += sn76489Level(&v.psg.chip, v.psg.volume, channels, 1);
+		output += sn76489Level(&v.psg.chip, v.psg.volume, channels, 2);
+		output += sn76489Level(&v.psg.chip, v.psg.volume, channels, 3);
 		if (md.psgSample) {
 			md.psgSample(output / 4.0 * 0.625);
 		}

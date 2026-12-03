@@ -33,6 +33,7 @@ struct Ym2413Voice {
 };
 
 struct Ym2413 {
+	u8 gain[9];  // each voice's volume in percent (100 at power-on, as the chip is); in rhythm mode 6-8 its drums
 	u8 customTone[8];
 	struct Ym2413Voice voices[9];
 	struct {

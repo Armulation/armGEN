@@ -258,7 +258,7 @@ static int megaDrive(const char* path, uint64_t count, bool cd, bool m32) {
 	}
 	md.psgSample = mdPsgSample;
 	md.opn2Sample = mdOpn2Sample;
-	// SVPROM=file: the SVP chip's own ROM, for Virtua Racing.
+	// SVPROM=file: the SVP chip's own ROM.
 	if (getenv("SVPROM")) {
 		FILE* svp = fopen(getenv("SVPROM"), "rb");
 		static u8 bytes[2048];

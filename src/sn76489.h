@@ -11,6 +11,7 @@
 // Texas Instruments SN76489: three tones and a noise channel.
 
 struct Sn76489 {
+	u8 gain[4];  // each channel's volume in percent (100 at power-on), for the mixing of whoever has the chip
 	struct Sn76489Tone {
 		u8 volume;
 		u16 counter, pitch;
@@ -32,5 +33,9 @@ void sn76489Power(struct Sn76489* s);
 void sn76489Write(struct Sn76489* s, u8 data);
 // One step of the chip: each channel's volume (0 loudest, 15 silent) as it sounds now.
 void sn76489Clock(struct Sn76489* s, u8 output[4]);
+// Channel n's level, from a mixer's table of levels by attenuation, at the channel's gain.
+static inline double sn76489Level(const struct Sn76489* s, const double* volume, const u8 output[4], int n) {
+	return s->gain[n] == 100 ? volume[output[n]] : volume[output[n]] * s->gain[n] / 100.0;
+}
 
 #endif

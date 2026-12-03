@@ -48,6 +48,10 @@ typedef jmp_buf Yield;
 #define NOINLINE
 #endif
 
+// Each write to a sound chip as it is made, for a VGM log; NULL when nothing is logging.
+enum { SOUND_SN76489, SOUND_GG_STEREO, SOUND_YM2612_0, SOUND_YM2612_1, SOUND_YM2413 };
+extern void (*soundWrite)(int chip, u8 address, u8 data);
+
 static inline void threadFrequency(struct Thread* t, double frequency) {
 	t->scalar = THREAD_SECOND / (u64) (frequency + 0.5);
 }

@@ -35,10 +35,10 @@ static void psgRun(void) {
 		const double* volume = ms.psg.volume;
 		if (!deviceGameGear()) {
 			double output = 0.0;
-			output += volume[channels[0]];
-			output += volume[channels[1]];
-			output += volume[channels[2]];
-			output += volume[channels[3]];
+			output += sn76489Level(&ms.psg.chip, volume, channels, 0);
+			output += sn76489Level(&ms.psg.chip, volume, channels, 1);
+			output += sn76489Level(&ms.psg.chip, volume, channels, 2);
+			output += sn76489Level(&ms.psg.chip, volume, channels, 3);
 			if (ms.psg.mute) {
 				output = 0.0;
 			}
@@ -49,12 +49,12 @@ static void psgRun(void) {
 			double left = 0.0, right = 0.0;
 			for (int n = 0; n < 4; ++n) {
 				if (BIT(ms.psg.enable, 4 + n)) {
-					left += volume[channels[n]];
+					left += sn76489Level(&ms.psg.chip, volume, channels, n);
 				}
 			}
 			for (int n = 0; n < 4; ++n) {
 				if (BIT(ms.psg.enable, n)) {
-					right += volume[channels[n]];
+					right += sn76489Level(&ms.psg.chip, volume, channels, n);
 				}
 			}
 			if (ms.psgSample) {
@@ -456,6 +456,9 @@ static void cpuOut(u16 address, u8 data) {
 			break;
 		case 0x06:
 			ms.psg.enable = data;
+			if (soundWrite) {
+				soundWrite(SOUND_GG_STEREO, 0, data);
+			}
 			break;
 		}
 	}
@@ -778,6 +781,49 @@ bool msStateLoad(const u8* state, size_t size) {
 }
 
 static int deviceTypes[2] = {MS_DEVICE_GAMEPAD, MS_DEVICE_GAMEPAD};
+
+// A device as it is when plugged in.
+static void deviceInit(int n, int type) {
+	memset(&ms.device[n], 0, sizeof(ms.device[n]));
+	ms.device[n].type = (u8) type;
+	if (type == MS_DEVICE_SPORTS_PAD) {
+		ms.device[n].th = 1;
+	}
+	if (type == MS_DEVICE_MD_FIGHTING_PAD) {
+		ms.device[n].select = 1;
+	}
+	if (type == MS_DEVICE_MOUSE) {
+		ms.device[n].th = ms.device[n].tr = ms.device[n].tl = 1;
+		ms.device[n].status[1] = 0xb, ms.device[n].status[2] = 0xf, ms.device[n].status[3] = 0xf;
+	}
+}
+
+void msPlug(int port, int device) {
+	int n = port & 1;
+	if (ms.device[n].type == device || ms.model == MS_GAME_GEAR) {
+		return;
+	}
+	deviceInit(n, device);
+	if (!deviceTimed(device)) {
+		for (u32 k = 0; k < 6; ++k) {
+			ms.threads[k] = ms.threads[k] == &ms.deviceThread[n] ? NULL : ms.threads[k];
+		}
+	} else {
+		static const double rates[] = {[MS_DEVICE_PADDLE] = 18000, [MS_DEVICE_SPORTS_PAD] = 1000000, [MS_DEVICE_MD_FIGHTING_PAD] = 1000000, [MS_DEVICE_MOUSE] = 2000000};
+		struct Thread* t = &ms.deviceThread[n];
+		threadFrequency(t, rates[device]);
+		bool listed = false;
+		u32 free = 6;
+		for (u32 k = 0; k < 6; ++k) {
+			listed |= ms.threads[k] == t;
+			free = !ms.threads[k] && free == 6 ? k : free;
+		}
+		if (!listed && free < 6) {
+			t->clock = ms.cpuThread.clock;
+			ms.threads[free] = t;
+		}
+	}
+}
 static u8* biosBytes;
 static size_t biosSize;
 
@@ -817,18 +863,7 @@ bool msLoad(int model, int region, const u8* rom, size_t size, const struct MsGa
 	ms.vdp.revision = (model == MS_MARK_III || model == MS_MASTER_SYSTEM_I) && region == MS_NTSC_J ? 1 : 2;
 	// The devices as they are when plugged in (none on a Game Gear, which has its own controls).
 	for (int n = 0; n < 2; ++n) {
-		memset(&ms.device[n], 0, sizeof(ms.device[n]));
-		ms.device[n].type = model == MS_GAME_GEAR ? MS_DEVICE_NONE : (u8) deviceTypes[n];
-		if (ms.device[n].type == MS_DEVICE_SPORTS_PAD) {
-			ms.device[n].th = 1;
-		}
-		if (ms.device[n].type == MS_DEVICE_MD_FIGHTING_PAD) {
-			ms.device[n].select = 1;
-		}
-		if (ms.device[n].type == MS_DEVICE_MOUSE) {
-			ms.device[n].th = ms.device[n].tr = ms.device[n].tl = 1;
-			ms.device[n].status[1] = 0xb, ms.device[n].status[2] = 0xf, ms.device[n].status[3] = 0xf;
-		}
+		deviceInit(n, model == MS_GAME_GEAR ? MS_DEVICE_NONE : deviceTypes[n]);
 	}
 	ms.cart.board = game->board;
 	ms.cart.romSize = (u32) size;

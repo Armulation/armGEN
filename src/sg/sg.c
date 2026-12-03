@@ -21,10 +21,10 @@ static void psgRun(void) {
 		u8 channels[4];
 		sn76489Clock(&sg.psg.chip, channels);
 		double output = 0.0;
-		output += sg.psg.volume[channels[0]];
-		output += sg.psg.volume[channels[1]];
-		output += sg.psg.volume[channels[2]];
-		output += sg.psg.volume[channels[3]];
+		output += sn76489Level(&sg.psg.chip, sg.psg.volume, channels, 0);
+		output += sn76489Level(&sg.psg.chip, sg.psg.volume, channels, 1);
+		output += sn76489Level(&sg.psg.chip, sg.psg.volume, channels, 2);
+		output += sn76489Level(&sg.psg.chip, sg.psg.volume, channels, 3);
 		if (sg.psgSample) {
 			sg.psgSample(output / 4.0);
 		}

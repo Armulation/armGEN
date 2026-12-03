@@ -201,6 +201,9 @@ void ym2612WriteAddress(Y, u16 data) {
 
 void ym2612WriteData(Y, u8 data) {
 	u32 address = y->io.address;
+	if (soundWrite) {
+		soundWrite(address >> 8 ? SOUND_YM2612_1 : SOUND_YM2612_0, (u8) address, data);
+	}
 	switch (address) {
 	case 0x022:
 		y->lfo.rate = data & 7;
@@ -501,13 +504,20 @@ void ym2612Clock(Y, i16 out[2]) {
 			voiceData = ((i32) y->dac.sample - 0x80) * 64;
 		}
 		// The DAC's output with its voltage offset (crossover distortion).
+		i32 voiceLeft, voiceRight;
 		if (voiceData < 0) {
-			left += channel->leftEnable * (voiceData + (1 << 5)) - (4 << 5);
-			right += channel->rightEnable * (voiceData + (1 << 5)) - (4 << 5);
+			voiceLeft = channel->leftEnable * (voiceData + (1 << 5)) - (4 << 5);
+			voiceRight = channel->rightEnable * (voiceData + (1 << 5)) - (4 << 5);
 		} else {
-			left += channel->leftEnable * (voiceData + (0 << 5)) + (4 << 5);
-			right += channel->rightEnable * (voiceData + (0 << 5)) + (4 << 5);
+			voiceLeft = channel->leftEnable * (voiceData + (0 << 5)) + (4 << 5);
+			voiceRight = channel->rightEnable * (voiceData + (0 << 5)) + (4 << 5);
 		}
+		if (y->gain[c] != 100) {
+			voiceLeft = voiceLeft * y->gain[c] / 100;
+			voiceRight = voiceRight * y->gain[c] / 100;
+		}
+		left += voiceLeft;
+		right += voiceRight;
 	}
 
 	out[0] = (i16) clampBits(left, 1 << 15);
@@ -515,6 +525,7 @@ void ym2612Clock(Y, i16 out[2]) {
 }
 
 void ym2612Power(Y) {
+	memset(y->gain, 100, sizeof(y->gain));
 	memset(&y->io, 0, sizeof(y->io));
 	memset(&y->lfo, 0, sizeof(y->lfo));
 	memset(&y->envelope, 0, sizeof(y->envelope));

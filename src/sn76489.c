@@ -29,7 +29,12 @@ void sn76489Clock(struct Sn76489* s, u8 output[4]) {
 	output[3] = noise->output ? noise->volume : 15;
 }
 
+void (*soundWrite)(int chip, u8 address, u8 data);
+
 void sn76489Write(struct Sn76489* s, u8 data) {
+	if (soundWrite) {
+		soundWrite(SOUND_SN76489, 0, data);
+	}
 	if (BIT(data, 7)) {
 		s->latch.type = BIT(data, 4);
 		s->latch.channel = BITS(data, 5, 6);
@@ -65,6 +70,7 @@ void sn76489Write(struct Sn76489* s, u8 data) {
 
 void sn76489Power(struct Sn76489* s) {
 	memset(s, 0, sizeof(*s));
+	memset(s->gain, 100, sizeof(s->gain));
 	s->tone[0].volume = s->tone[1].volume = s->tone[2].volume = s->noise.volume = 15;
 	s->noise.lfsr = 0x8000;
 }

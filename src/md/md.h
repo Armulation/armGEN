@@ -360,6 +360,8 @@ extern struct Md md;
 // md.c
 bool mdLoad(const u8* rom, size_t size, const char* name, int region);  // region: MD_* or -1 to pick
 void mdSetPads(int first, int second);
+// A different device (MD_PAD_*) plugged into a port of the game running now.
+void mdPlug(int port, int device);
 // What a game keeps when the power is off: the cartridge's save RAM or EEPROM, and a Mega CD's backup RAM
 // (8 KiB). NULL (and a size of 0) if there is none. A frontend copies a save file into it after loading
 // the game, and writes it out before unloading it.

@@ -41,6 +41,7 @@ struct Ym2612Channel {
 };
 
 struct Ym2612 {
+	u8 gain[6];  // each channel's volume in percent (100 at power-on, as the chip is)
 	struct {
 		u16 address;
 	} io;

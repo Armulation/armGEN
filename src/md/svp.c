@@ -7,7 +7,7 @@
 
 #include <string.h>
 
-// The SVP cartridge (Virtua Racing): a Samsung SSP1601 signal processor with the game's ROM, 128 KiB
+// The SVP cartridge: a Samsung SSP1601 signal processor with the game's ROM, 128 KiB
 // of RAM it shares with the 68000, and a small ROM and RAM of its own. ares's
 // (ares/md/cartridge/board/svp.cpp and component/processor/ssp1601).
 //
@@ -754,7 +754,7 @@ void mdSvpPower(void) {
 	if (!s.haveRom) {
 		// Without the chip's own ROM. Watched from outside on a real copy, that ROM runs once, from power
 		// on: 46 instructions in 64 clocks, touching nothing the 68000 can see in that time, and then
-		// the game's program starts at $400 with the chip as below. Virtua Racing never goes back into
+		// the game's program starts at $400 with the chip as below. The game never goes back into
 		// it (a minute of play on two versions), so that is all of it that is reproduced here: the
 		// three pairs of words it leaves at the end of the chip's RAM jump back into it, and what it
 		// would do then isn't known.

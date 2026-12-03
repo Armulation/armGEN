@@ -1021,7 +1021,7 @@ static void identifyStorage(u8* rom, size_t* length) {
 	*length = size;
 
 	c->board = game && game->realtec ? MD_BOARD_REALTEC : game && game->jcart ? MD_BOARD_JCART : MD_BOARD_STANDARD;
-	// Virtua Racing, by the name in its header (control characters as spaces, runs of spaces as one).
+	// The SVP cartridge, by the name in its header (control characters as spaces, runs of spaces as one).
 	char title[49] = {0};
 	int titleLength = 0;
 	for (int n = 0; n < 48; ++n) {
@@ -1145,6 +1145,41 @@ static void plugMice(void) {
 	}
 }
 static bool loading32x;
+
+void mdPlug(int port, int device) {
+	struct MdPort* p = &md.ports[port & 1];
+	if (p->device == device) {
+		return;
+	}
+	u8 control = p->control, dataLatch = p->dataLatch, dataLines = p->dataLines;
+	u8 serialControl = p->serialControl, serialTxBuffer = p->serialTxBuffer, serialRxBuffer = p->serialRxBuffer;
+	memset(p, 0, sizeof(*p));
+	p->control = control, p->dataLatch = dataLatch, p->dataLines = dataLines;
+	p->serialControl = serialControl, p->serialTxBuffer = serialTxBuffer, p->serialRxBuffer = serialRxBuffer;
+	p->device = (u8) device;
+	p->select = 1;
+	if (device == MD_PAD_MOUSE) {
+		static const u8 status[10] = {0x0, 0xb, 0xf, 0xf};
+		p->th = p->tr = p->tl = 1;
+		memcpy(p->status, status, sizeof(status));
+	}
+	struct Thread* t = &md.padThread[port & 1];
+	if (device != MD_PAD_FIGHTING && device != MD_PAD_MOUSE) {
+		for (u32 n = 0; n < md.threadCount; ++n) {
+			md.threads[n] = md.threads[n] == t ? NULL : md.threads[n];
+		}
+	} else {
+		threadFrequency(t, device == MD_PAD_MOUSE ? 2000000 : 1000000);
+		bool listed = false;
+		for (u32 n = 0; n < md.threadCount; ++n) {
+			listed |= md.threads[n] == t;
+		}
+		if (!listed && md.threadCount < sizeof(md.threads) / sizeof(md.threads[0])) {
+			t->clock = md.cpuThread.clock;
+			md.threads[md.threadCount++] = t;
+		}
+	}
+}
 
 
 
