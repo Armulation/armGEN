@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.13)
 project(armgen C)
 
 set(CMAKE_C_STANDARD 11)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 if(NOT CMAKE_BUILD_TYPE)
 	set(CMAKE_BUILD_TYPE Release)
 endif()
@@ -28,3 +29,18 @@ add_executable(ymfuzz tests/ymfuzz.c src/ym2413.c)
 target_link_libraries(ymfuzz m)
 add_executable(opnfuzz tests/opnfuzz.c src/ym2612.c)
 target_link_libraries(opnfuzz m)
+
+# The libretro core, with the Armulators pieces it uses (libretro.h, core options, soft patches) copied
+# into shared/
+add_library(armgen_libretro SHARED libretro/libretro.c shared/libretro/options.c shared/libretro/patch.c)
+target_include_directories(armgen_libretro PRIVATE src shared/libretro)
+find_package(ZLIB REQUIRED)
+target_link_libraries(armgen_libretro armgen ZLIB::ZLIB)
+set_target_properties(armgen_libretro PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+	target_link_options(armgen_libretro PRIVATE -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/shared/libretro/link.T -Wl,--no-undefined)
+endif()
+
+# retrorun, which runs any libretro core headless, for checking the core.
+add_executable(retrorun tools/retrorun.c)
+target_link_libraries(retrorun ${CMAKE_DL_LIBS})
