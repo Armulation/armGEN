@@ -531,6 +531,7 @@ void msFrameEvent(void) {
 	ms.picture = shown;
 	// ares's screen clears a picture once it has been shown, so a frame is drawn on a blank one.
 	memset(ms.canvas, 0, sizeof(u32) * MS_SCREEN_WIDTH * (size_t) msScreenHeight());
+	ms.drawnFirst = ~0u, ms.drawnLast = 0;
 	controlsPoll();
 	u64 minimum = (u64) -1;
 	for (unsigned n = 0; n < 6; ++n) {
@@ -630,6 +631,7 @@ void msPower(void) {
 	}
 	ms.vdpHorizon = 0;
 	ms.frame = false;
+	ms.drawnFirst = ~0u, ms.drawnLast = 0;
 }
 
 // mia.
@@ -700,6 +702,79 @@ void msUnload(void) {
 	void (*opllSample)(double) = ms.opllSample;
 	memset(&ms, 0, sizeof(ms));
 	ms.psgSample = psgSample, ms.opllSample = opllSample;
+}
+
+// A state: a header, the struct without its two pictures, the save RAM, and the rows of the picture being
+// drawn on since the frame began. What points somewhere stays as the game loaded now has it, and the
+// VDP's place in its picture is kept as an offset.
+struct StateHeader {
+	char magic[8];
+	u32 size, ram, rows, output;
+};
+
+static u32 drawnRows(u32 first, u32 last) {
+	return first <= last ? last - first + 1 : 0;
+}
+
+size_t msStateSize(void) {
+	return sizeof(struct StateHeader) + sizeof(ms) - sizeof(ms.screens) + (ms.cart.ram ? ms.cart.ramSize : 0) +
+	       (size_t) drawnRows(ms.drawnFirst, ms.drawnLast) * MS_SCREEN_WIDTH * sizeof(u32);
+}
+
+void msStateSave(u8* state) {
+	u32 rows = drawnRows(ms.drawnFirst, ms.drawnLast);
+	struct StateHeader h = {"armGEN", (u32) msStateSize(), ms.cart.ram ? ms.cart.ramSize : 0, rows,
+	                        ms.vdp.dac.output ? (u32) (ms.vdp.dac.output - ms.canvas) : ~0u};
+	size_t before = offsetof(struct Ms, screens), after = before + sizeof(ms.screens);
+	u8* at = state;
+	memcpy(at, &h, sizeof(h));
+	at += sizeof(h);
+	memcpy(at, &ms, before);
+	at += before;
+	memcpy(at, (const u8*) &ms + after, sizeof(ms) - after);
+	at += sizeof(ms) - after;
+	memcpy(at, ms.cart.ram, h.ram);
+	at += h.ram;
+	memcpy(at, ms.canvas + (size_t) ms.drawnFirst * MS_SCREEN_WIDTH, (size_t) rows * MS_SCREEN_WIDTH * sizeof(u32));
+}
+
+bool msStateLoad(const u8* state, size_t size) {
+	struct StateHeader h;
+	if (size < sizeof(h)) {
+		return false;
+	}
+	memcpy(&h, state, sizeof(h));
+	size_t before = offsetof(struct Ms, screens), after = before + sizeof(ms.screens);
+	size_t fixed = sizeof(h) + sizeof(ms) - sizeof(ms.screens);
+	if (memcmp(h.magic, "armGEN", 7) || h.size != size || h.ram != (ms.cart.ram ? ms.cart.ramSize : 0) || h.rows > MS_SCREEN_HEIGHT_PAL ||
+	    size != fixed + h.ram + (size_t) h.rows * MS_SCREEN_WIDTH * sizeof(u32)) {
+		return false;
+	}
+	const u8* at = state + sizeof(h);
+	u32* canvas = ms.canvas;
+	u32* picture = ms.picture;
+	u8* rom = ms.cart.rom;
+	u8* ram = ms.cart.ram;
+	u8* bios = ms.bios.rom;
+	struct Thread* threads[6];
+	memcpy(threads, ms.threads, sizeof(threads));
+	void (*psgSample)(double, double) = ms.psgSample;
+	void (*opllSample)(double) = ms.opllSample;
+	memcpy(&ms, at, before);
+	at += before;
+	memcpy((u8*) &ms + after, at, sizeof(ms) - after);
+	at += sizeof(ms) - after;
+	ms.canvas = canvas, ms.picture = picture, ms.cart.rom = rom, ms.cart.ram = ram, ms.bios.rom = bios;
+	memcpy(ms.threads, threads, sizeof(threads));
+	ms.psgSample = psgSample, ms.opllSample = opllSample;
+	ms.vdp.dac.output = h.output == ~0u ? NULL : ms.canvas + h.output;
+	memcpy(ms.cart.ram, at, h.ram);
+	at += h.ram;
+	memset(ms.canvas, 0, sizeof(u32) * MS_SCREEN_WIDTH * MS_SCREEN_HEIGHT_PAL);
+	if (h.rows) {
+		memcpy(ms.canvas + (size_t) ms.drawnFirst * MS_SCREEN_WIDTH, at, (size_t) h.rows * MS_SCREEN_WIDTH * sizeof(u32));
+	}
+	return true;
 }
 
 static int deviceTypes[2] = {MS_DEVICE_GAMEPAD, MS_DEVICE_GAMEPAD};

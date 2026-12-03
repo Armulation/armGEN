@@ -178,6 +178,7 @@ struct Ms {
 	u32 screens[2][MS_SCREEN_WIDTH * MS_SCREEN_HEIGHT_PAL];
 	u32* canvas;
 	u32* picture;
+	u32 drawnFirst, drawnLast;  // the rows of canvas drawn on since the frame began (none: first > last)
 	bool frame;
 	// The sound chips' samples as they are made: the PSG's (one value on a Master System, left and
 	// right on a Game Gear) at colorburst / 16 Hz, and the FM unit's at colorburst / 72 Hz.
@@ -205,6 +206,11 @@ void msUnload(void);
 void msPower(void);
 // The devices plugged into the two controller ports (MS_DEVICE_*), for games loaded from now on.
 void msSetDevices(int first, int second);
+// A save state of the game running now, taken between frames, and loaded into the same game with the same
+// devices in this build (false if it isn't one).
+size_t msStateSize(void);
+void msStateSave(u8* state);
+bool msStateLoad(const u8* state, size_t size);
 // The cartridge's save RAM (NULL and 0 if it has none), to be written out before unloading.
 u8* msSaveMemory(size_t* size);
 // A copy of the console's BIOS for games loaded from now on (NULL: none, the cartridge runs at once).

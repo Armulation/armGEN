@@ -336,6 +336,7 @@ struct Md {
 	u32* canvas;   // being drawn
 	u32* picture;  // the frame last finished
 	u32* shown;    // the frame mdRunFrame returned with
+	u32 drawnFirst, drawnLast;  // the rows of canvas drawn on since the frame began (none: first > last)
 	// Frames finished and not yet returned. The 68000 can sit in one instruction (held off the bus by a
 	// long DMA) while more than one goes by; those before the last are kept in "held".
 	u32 pending;
@@ -364,6 +365,11 @@ void mdSetPads(int first, int second);
 // the game, and writes it out before unloading it.
 u8* mdSaveMemory(size_t* size);
 u8* mdBackupRam(size_t* size);
+// A save state of the game running now (with its Mega CD or 32X), taken between frames, and loaded into
+// the same game, with the same parts plugged in, in this build. Load is false if the state isn't one.
+size_t mdStateSize(void);
+void mdStateSave(u8* state);
+bool mdStateLoad(const u8* state, size_t size);
 // A copy of the TMSS boot ROM (2 KiB) for games loaded from now on. NULL: none (it reads as all ones).
 void mdSetTmssRom(const u8* rom);
 // Whether the console is one with the TMSS (it starts in the boot ROM, which shows the licence and

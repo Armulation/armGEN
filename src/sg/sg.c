@@ -359,6 +359,7 @@ void sgPower(void) {
 		sg.threads[n]->clock = n;
 	}
 	sg.vdpHorizon = 0;
+	sg.drawnFirst = ~0u, sg.drawnLast = 0;
 }
 
 static const struct {
@@ -368,6 +369,59 @@ static const struct {
 } sgGames[] = {
 #include "games.inc"
 };
+
+// A state: a header, the struct, the cartridge's RAM, and the rows of the picture being drawn on since the
+// frame began. What points somewhere stays as the game loaded now has it.
+struct StateHeader {
+	char magic[8];
+	u32 size, ram, rows;
+};
+
+static u32 drawnRows(u32 first, u32 last) {
+	return first <= last ? last - first + 1 : 0;
+}
+
+size_t sgStateSize(void) {
+	return sizeof(struct StateHeader) + sizeof(sg) + (sg.cart.ram ? sg.cart.ramSize : 0) + (size_t) drawnRows(sg.drawnFirst, sg.drawnLast) * SG_SCREEN_WIDTH * sizeof(u32);
+}
+
+void sgStateSave(u8* state) {
+	struct StateHeader h = {"armGEN", (u32) sgStateSize(), sg.cart.ram ? sg.cart.ramSize : 0, drawnRows(sg.drawnFirst, sg.drawnLast)};
+	u8* at = state;
+	memcpy(at, &h, sizeof(h));
+	at += sizeof(h);
+	memcpy(at, &sg, sizeof(sg));
+	at += sizeof(sg);
+	memcpy(at, sg.cart.ram, h.ram);
+	at += h.ram;
+	memcpy(at, sg.canvas + (size_t) sg.drawnFirst * SG_SCREEN_WIDTH, (size_t) h.rows * SG_SCREEN_WIDTH * sizeof(u32));
+}
+
+bool sgStateLoad(const u8* state, size_t size) {
+	struct StateHeader h;
+	if (size < sizeof(h)) {
+		return false;
+	}
+	memcpy(&h, state, sizeof(h));
+	if (memcmp(h.magic, "armGEN", 7) || h.size != size || h.ram != (sg.cart.ram ? sg.cart.ramSize : 0) || h.rows > SG_SCREEN_HEIGHT ||
+	    size != sizeof(h) + sizeof(sg) + h.ram + (size_t) h.rows * SG_SCREEN_WIDTH * sizeof(u32)) {
+		return false;
+	}
+	const u8* at = state + sizeof(h);
+	struct Sg live = sg;
+	memcpy(&sg, at, sizeof(sg));
+	at += sizeof(sg);
+	sg.canvas = live.canvas, sg.picture = live.picture, sg.cart.rom = live.cart.rom, sg.cart.ram = live.cart.ram, sg.tape.high = live.tape.high;
+	memcpy(sg.threads, live.threads, sizeof(sg.threads));
+	sg.psgSample = live.psgSample;
+	memcpy(sg.cart.ram, at, h.ram);
+	at += h.ram;
+	memset(sg.canvas, 0, sizeof(u32) * SG_SCREEN_WIDTH * SG_SCREEN_HEIGHT);
+	if (h.rows) {
+		memcpy(sg.canvas + (size_t) sg.drawnFirst * SG_SCREEN_WIDTH, at, (size_t) h.rows * SG_SCREEN_WIDTH * sizeof(u32));
+	}
+	return true;
+}
 
 static int model = SG_SG1000;
 static u8* tapeHigh;

@@ -41,6 +41,48 @@ static void saveIn(u8* memory, size_t size) {
 	}
 }
 
+// STATELOAD=file: a save state loaded before the first frame, which is counted as STATEFRAME + 1.
+// STATESAVE=file: a state saved after frame STATEFRAME (or STATESAVEAT). AUDIOFROM=n: the sound from
+// after frame n on.
+static uint64_t stateFrame(void) {
+	return getenv("STATEFRAME") ? strtoull(getenv("STATEFRAME"), NULL, 10) : 0;
+}
+
+static bool stateLoad(bool (*load)(const u8*, size_t)) {
+	FILE* f = fopen(getenv("STATELOAD"), "rb");
+	size_t size = 0;
+	if (f && !fseek(f, 0, SEEK_END)) {
+		size = (size_t) ftell(f);
+		rewind(f);
+	}
+	u8* state = malloc(size + 1);
+	size_t got = f ? fread(state, 1, size, f) : 0;
+	if (f) {
+		fclose(f);
+	}
+	bool loaded = load(state, got);
+	free(state);
+	if (!loaded) {
+		fprintf(stderr, "can't load the state\n");
+	}
+	return loaded;
+}
+
+static void stateSave(uint64_t frame, size_t (*size)(void), void (*save)(u8*)) {
+	if (!getenv("STATESAVE") || frame != (getenv("STATESAVEAT") ? strtoull(getenv("STATESAVEAT"), NULL, 10) : stateFrame())) {
+		return;
+	}
+	size_t bytes = size();
+	u8* state = malloc(bytes);
+	save(state);
+	FILE* f = fopen(getenv("STATESAVE"), "wb");
+	if (f) {
+		fwrite(state, 1, bytes, f);
+		fclose(f);
+	}
+	free(state);
+}
+
 static void saveOut(const u8* memory, size_t size) {
 	FILE* f = getenv("SAVEOUT") && memory ? fopen(getenv("SAVEOUT"), "wb") : NULL;
 	if (f) {
@@ -61,10 +103,12 @@ static uint64_t fnv(uint64_t hash, const void* data, size_t size) {
 	return hash;
 }
 
+static bool muted;  // AUDIOFROM: no sound written before that frame
+
 static void sample(FILE* out, double value) {
 	int16_t s = (int16_t) lrint(fmax(-32768.0, fmin(32767.0, value * 32768.0)));
 	audioHash = fnv(audioHash, &s, sizeof(s));
-	if (out) {
+	if (out && !muted) {
 		fwrite(&s, sizeof(s), 1, out);
 	}
 }
@@ -345,7 +389,13 @@ static int megaDrive(const char* path, uint64_t count, bool cd, bool m32) {
 	size_t saveSize;
 	u8* save = md.megaCD ? mdBackupRam(&saveSize) : mdSaveMemory(&saveSize);
 	saveIn(save, saveSize);
-	for (uint64_t frame = 0; frame < count; ++frame) {
+	uint64_t const audioFrom = getenv("AUDIOFROM") ? strtoull(getenv("AUDIOFROM"), NULL, 10) : 0;
+	uint64_t const start = getenv("STATELOAD") ? stateFrame() : 0;
+	if (getenv("STATELOAD") && !stateLoad(mdStateLoad)) {
+		return 1;
+	}
+	for (uint64_t frame = start; frame < count; ++frame) {
+		muted = frame < audioFrom;
 		// Start, A, Right, B and C, and Down in turn, every four seconds.
 		unsigned const phase = (unsigned) (frame % 240);
 		md.pads[0] = md.pads[1] = 0;
@@ -378,6 +428,7 @@ static int megaDrive(const char* path, uint64_t count, bool cd, bool m32) {
 		if (frameLog) {
 			fprintf(frameLog, "%llu %016llx\n", (unsigned long long) (frame + 1), (unsigned long long) videoHash);
 		}
+		stateSave(frame + 1, mdStateSize, mdStateSave);
 		if (getenv("RAWOUT") && frame + 1 == strtoull(getenv("RAWFRAME"), NULL, 10)) {
 			FILE* out = fopen(getenv("RAWOUT"), "wb");
 			if (out) {
@@ -506,7 +557,13 @@ static int sg1000(const char* path, uint64_t count) {
 	bool const pressing = getenv("INPUT") != NULL;
 	size_t const pixels = (size_t) SG_SCREEN_WIDTH * SG_SCREEN_HEIGHT;
 	uint64_t videoHash = 0;
-	for (uint64_t frame = 0; frame < count; ++frame) {
+	uint64_t const audioFrom = getenv("AUDIOFROM") ? strtoull(getenv("AUDIOFROM"), NULL, 10) : 0;
+	uint64_t const start = getenv("STATELOAD") ? stateFrame() : 0;
+	if (getenv("STATELOAD") && !stateLoad(sgStateLoad)) {
+		return 1;
+	}
+	for (uint64_t frame = start; frame < count; ++frame) {
+		muted = frame < audioFrom;
 		// 1, Right, 2 and Down in turn, every four seconds.
 		unsigned const phase = (unsigned) (frame % 240);
 		sg.pads[0] = sg.pads[1] = 0;
@@ -528,6 +585,7 @@ static int sg1000(const char* path, uint64_t count) {
 		if (frameLog) {
 			fprintf(frameLog, "%llu %016llx\n", (unsigned long long) (frame + 1), (unsigned long long) videoHash);
 		}
+		stateSave(frame + 1, sgStateSize, sgStateSave);
 		if (getenv("RAWOUT") && frame + 1 == strtoull(getenv("RAWFRAME"), NULL, 10)) {
 			FILE* out = fopen(getenv("RAWOUT"), "wb");
 			if (out) {
@@ -637,7 +695,13 @@ int main(int argc, char** argv) {
 	size_t saveSize;
 	u8* save = msSaveMemory(&saveSize);
 	saveIn(save, saveSize);
-	for (uint64_t frame = 0; frame < count; ++frame) {
+	uint64_t const audioFrom = getenv("AUDIOFROM") ? strtoull(getenv("AUDIOFROM"), NULL, 10) : 0;
+	uint64_t const start = getenv("STATELOAD") ? stateFrame() : 0;
+	if (getenv("STATELOAD") && !stateLoad(msStateLoad)) {
+		return 1;
+	}
+	for (uint64_t frame = start; frame < count; ++frame) {
+		muted = frame < audioFrom;
 		// Start (Pause on a Master System), 1, Right, 2 and Down in turn, every four seconds.
 		unsigned const phase = (unsigned) (frame % 240);
 		ms.pad[0] = ms.pad[1] = ms.console = 0;
@@ -672,6 +736,7 @@ int main(int argc, char** argv) {
 		if (frameLog) {
 			fprintf(frameLog, "%llu %016llx\n", (unsigned long long) (frame + 1), (unsigned long long) videoHash);
 		}
+		stateSave(frame + 1, msStateSize, msStateSave);
 		if (getenv("RAWOUT") && frame + 1 == strtoull(getenv("RAWFRAME"), NULL, 10)) {
 			FILE* out = fopen(getenv("RAWOUT"), "wb");
 			if (out) {

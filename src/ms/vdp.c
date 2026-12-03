@@ -315,6 +315,8 @@ static void dacSetup(u16 y) {
 	u32 offset = ms.region == MS_PAL ? 48 : 27;
 	y = (u16) ((y + offset) % (u32) msScreenHeight());
 	V.dac.output = ms.canvas + y * MS_SCREEN_WIDTH;
+	ms.drawnFirst = y < ms.drawnFirst ? y : ms.drawnFirst;
+	ms.drawnLast = y > ms.drawnLast ? y : ms.drawnLast;
 	u32 backdrop = dacPalette(16 | V.dac.io.backdropColor);
 	for (int x = 0; x < MS_SCREEN_WIDTH; ++x) {
 		V.dac.output[x] = backdrop;

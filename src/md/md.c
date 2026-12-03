@@ -852,6 +852,7 @@ void mdPower(bool reset) {
 		md.cartThread.clock += md.cartThread.scalar * mdSvpBootClocks();
 	}
 	md.vdpDue = md.vdpUntil = md.vdpHorizon = 0;
+	md.drawnFirst = ~0u, md.drawnLast = 0;
 	md.vdpLazy = !md.mega32X && !md.megaCD && md.cart.board != MD_BOARD_SVP;
 	md.active = MD_ACTIVE_CPU;
 }
@@ -1164,6 +1165,128 @@ u8* mdSaveMemory(size_t* size) {
 u8* mdBackupRam(size_t* size) {
 	*size = md.megaCD ? sizeof(mcd.bram) : 0;
 	return md.megaCD ? mcd.bram : NULL;
+}
+
+// A state: a header, the structs as they are, an SH-2's "waiting on" as an index, then the save memory.
+// What points somewhere (the ROM, the save memory, the disc, the pictures, the frontend's functions)
+// stays as the game loaded now has it.
+struct StateHeader {
+	char magic[8];
+	u32 size, mega32X, megaCD, ram;
+};
+
+static u32 cartRamBytes(void) {
+	size_t size;
+	return md.cart.m24c ? (u32) sizeof(struct M24c) : mdSaveMemory(&size) ? (u32) size : 0;
+}
+
+// The rows of the picture being drawn that a state keeps: those drawn on since the frame began.
+static u32 drawnRows(void) {
+	return md.drawnFirst <= md.drawnLast ? md.drawnLast - md.drawnFirst + 1 : 0;
+}
+
+size_t mdStateSize(void) {
+	size_t size = sizeof(struct StateHeader) + sizeof(md) + cartRamBytes() + (size_t) drawnRows() * MD_SCREEN_WIDTH * sizeof(u32);
+	if (md.megaCD) {
+		size += sizeof(mcd);
+	}
+	if (md.mega32X) {
+		size += sizeof(m32x) + 2;
+	}
+	return size;
+}
+
+static u8 waitingIndex(const struct Thread* waiting) {
+	return !waiting ? 0 : waiting == &md.cpuThread ? 1 : waiting == &m32x.shm.thread ? 2 : 3;
+}
+
+void mdStateSave(u8* state) {
+	struct StateHeader h = {"armGEN", (u32) mdStateSize(), md.mega32X, md.megaCD, cartRamBytes()};
+	memcpy(state, &h, sizeof(h));
+	u8* at = state + sizeof(h);
+	memcpy(at, &md, sizeof(md));
+	at += sizeof(md);
+	if (md.megaCD) {
+		memcpy(at, &mcd, sizeof(mcd));
+		at += sizeof(mcd);
+	}
+	if (md.mega32X) {
+		memcpy(at, &m32x, sizeof(m32x));
+		at += sizeof(m32x);
+		*at++ = waitingIndex(m32x.shm.waiting);
+		*at++ = waitingIndex(m32x.shs.waiting);
+	}
+	size_t size;
+	if (md.cart.m24c) {
+		memcpy(at, md.cart.m24c, sizeof(struct M24c));
+	} else if (mdSaveMemory(&size)) {
+		memcpy(at, md.cart.ram, size);
+	}
+	at += cartRamBytes();
+	if (drawnRows()) {
+		memcpy(at, md.canvas + (size_t) md.drawnFirst * MD_SCREEN_WIDTH, (size_t) drawnRows() * MD_SCREEN_WIDTH * sizeof(u32));
+	}
+}
+
+bool mdStateLoad(const u8* state, size_t size) {
+	struct StateHeader h;
+	if (size < sizeof(h)) {
+		return false;
+	}
+	memcpy(&h, state, sizeof(h));
+	if (memcmp(h.magic, "armGEN", 7) || h.size != size || size < sizeof(h) + sizeof(md) || h.mega32X != md.mega32X || h.megaCD != md.megaCD || h.ram != cartRamBytes()) {
+		return false;
+	}
+	const u8* at = state + sizeof(h);
+	u32 first, last;
+	memcpy(&first, at + offsetof(struct Md, drawnFirst), sizeof(first));
+	memcpy(&last, at + offsetof(struct Md, drawnLast), sizeof(last));
+	size_t rows = first <= last ? last - first + 1 : 0;
+	if (size != sizeof(h) + sizeof(md) + (md.megaCD ? sizeof(mcd) : 0) + (md.mega32X ? sizeof(m32x) + 2 : 0) + h.ram + rows * MD_SCREEN_WIDTH * sizeof(u32)
+	    || (rows && (u64) last * MD_SCREEN_WIDTH >= (u64) MD_SCREEN_WIDTH * md.rows)) {
+		return false;
+	}
+	struct Md live = md;
+	memcpy(&md, at, sizeof(md));
+	at += sizeof(md);
+	md.cart.rom = live.cart.rom, md.cart.ram = live.cart.ram, md.cart.m24c = live.cart.m24c;
+	md.megasd.disc = live.megasd.disc;
+	md.canvas = live.canvas, md.picture = live.picture, md.shown = live.shown;
+	md.held = live.held, md.heldCount = live.heldCount, md.heldAt = live.heldAt, md.heldCapacity = live.heldCapacity;
+	memcpy(md.threads, live.threads, sizeof(md.threads));
+	md.trace = live.trace, md.psgSample = live.psgSample, md.opn2Sample = live.opn2Sample, md.megasdSample = live.megasdSample;
+	memcpy(md.pads, live.pads, sizeof(md.pads));
+	if (md.megaCD) {
+		struct Disc* disc = mcd.disc;
+		void (*trace)(u32, u32) = mcd.trace;
+		void (*pcmSample)(double, double) = mcd.pcmSample;
+		void (*cddSample)(double, double) = mcd.cddSample;
+		memcpy(&mcd, at, sizeof(mcd));
+		at += sizeof(mcd);
+		mcd.disc = disc, mcd.trace = trace, mcd.pcmSample = pcmSample, mcd.cddSample = cddSample;
+	}
+	if (md.mega32X) {
+		void (*trace)(int, u32, u32) = m32x.trace;
+		void (*pwmSample)(double, double) = m32x.pwmSample;
+		memcpy(&m32x, at, sizeof(m32x));
+		at += sizeof(m32x);
+		m32x.trace = trace, m32x.pwmSample = pwmSample;
+		m32x.shm.sh.link = &m32x.shs.sh, m32x.shs.sh.link = &m32x.shm.sh;
+		struct Thread* const threads[] = {NULL, &md.cpuThread, &m32x.shm.thread, &m32x.shs.thread};
+		m32x.shm.waiting = threads[*at++ & 3];
+		m32x.shs.waiting = threads[*at++ & 3];
+	}
+	if (md.cart.m24c) {
+		memcpy(md.cart.m24c, at, sizeof(struct M24c));
+	} else if (md.cart.ram) {
+		memcpy(md.cart.ram, at, h.ram);
+	}
+	at += h.ram;
+	memset(md.canvas, 0, sizeof(u32) * MD_SCREEN_WIDTH * md.rows);
+	if (drawnRows()) {
+		memcpy(md.canvas + (size_t) md.drawnFirst * MD_SCREEN_WIDTH, at, (size_t) drawnRows() * MD_SCREEN_WIDTH * sizeof(u32));
+	}
+	return true;
 }
 
 void mdSetPads(int first, int second) {

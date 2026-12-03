@@ -111,6 +111,7 @@ struct Sg {
 	// The picture, 284 by 243, each dot one of the TMS9918's sixteen colours (see sgColor).
 	u32* canvas;
 	u32* picture;
+	u32 drawnFirst, drawnLast;  // the rows of canvas drawn on since the frame began (none: first > last)
 	bool frame;
 
 	void (*psgSample)(double sample);
@@ -121,6 +122,11 @@ extern struct Sg sg;
 bool sgLoad(const u8* rom, size_t size, int region);
 // The machine games loaded from now on run on (SG_SG1000 or SG_SC3000).
 void sgSetModel(int model);
+// A save state of the game running now, taken between frames, and loaded into the same game in this build
+// (false if it isn't one).
+size_t sgStateSize(void);
+void sgStateSave(u8* state);
+bool sgStateLoad(const u8* state, size_t size);
 // A tape in the SC-3000's deck for games loaded from now on, as ares's mia reads one: a .bit file (bits
 // as the characters 0 and 1, and gaps as spaces) or a .wav file. False if it isn't one; NULL: no tape.
 bool sgSetTape(const u8* data, size_t size, bool wav);

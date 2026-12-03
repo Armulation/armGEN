@@ -1333,6 +1333,7 @@ static void frame(void) {
 	}
 	md.vdpDue -= reduce;
 	md.vdpUntil -= reduce;
+	md.drawnFirst = ~0u, md.drawnLast = 0;
 }
 
 // The clock before which the VDP, left behind the 68000, does nothing that anything else could see, or 0
@@ -1390,6 +1391,11 @@ static bool line(void) {
 		wide = v.latch.displayWidth;
 
 		v.dac.pixels = linePixels();
+		if (v.dac.pixels >= 0) {
+			u32 row = (u32) v.dac.pixels / MD_SCREEN_WIDTH;
+			md.drawnFirst = row < md.drawnFirst ? row : md.drawnFirst;
+			md.drawnLast = row > md.drawnLast ? row : md.drawnLast;
+		}
 		v.dac.active = v.dac.pixels < 0 ? -1 : v.dac.pixels + 13 * (wide ? 4 : 5);
 		v.state.hcounter = 0;
 		spriteBegin();

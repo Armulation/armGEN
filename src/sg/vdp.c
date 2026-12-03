@@ -161,6 +161,8 @@ static void spriteRun(u32 hoffset, u32 voffset) {
 static void dacSetup(u32 y) {
 	y = (y + 27) % 243;
 	v.dac.output = (i32) (y * 284);
+	sg.drawnFirst = y < sg.drawnFirst ? y : sg.drawnFirst;
+	sg.drawnLast = y > sg.drawnLast ? y : sg.drawnLast;
 	for (u32 x = 0; x < 284; ++x) {
 		sg.canvas[v.dac.output + (i32) x] = v.dac.io.colorBackground;
 	}
@@ -186,6 +188,7 @@ static void frame(void) {
 	sg.frame = true;
 	// ares's screen clears a picture once it has been shown, so a frame is drawn on a blank one.
 	memset(sg.canvas, 0, sizeof(u32) * SG_SCREEN_WIDTH * SG_SCREEN_HEIGHT);
+	sg.drawnFirst = ~0u, sg.drawnLast = 0;
 	// As ares's scheduler does when it leaves for a frame: every clock back by the one furthest behind.
 	u64 reduce = (u64) -1;
 	for (u32 n = 0; n < 4; ++n) {
