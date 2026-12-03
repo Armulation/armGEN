@@ -130,6 +130,11 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"A later Mega Drive's startup screen (bios_MD.bin from the system folder) before the game, as the "
 		"consoles that check for the licence show it. Changing it restarts the game.",
 		NULL, "system", { { "Off", NULL }, { "On", NULL }, { NULL, NULL } }, "Off" },
+	{ "armgen_lock_on", "Lock-On Cartridge", NULL,
+		"A Mega Drive game played under a lock-on cartridge, as the console sees the two stacked: the "
+		"lock-on cartridge's ROM as sk.bin in the system folder, and its second chip as sk2chip.bin for the "
+		"game that uses it. Changing it restarts the game.",
+		NULL, "system", { { "Off", NULL }, { "On", NULL }, { NULL, NULL } }, "Off" },
 	{ "armgen_cd_bram", "Mega CD Backup RAM", NULL,
 		"The Mega CD's own save memory kept for each game, or one for each BIOS region shared by every "
 		"game (scd_U.brm, scd_E.brm or scd_J.brm in the save folder), as the console has it. Changing it "
@@ -1651,7 +1656,21 @@ static bool loadMd(void) {
 		}
 		disc = NULL;
 	}
-	return mdLoad(game, gameSize, name, region);
+	if (!mdLoad(game, gameSize, name, region)) {
+		return false;
+	}
+	if (optionIs(environment, "armgen_lock_on", "On") && !(gameSize >= 0x130 && !memcmp(game + 0x120, "SONIC & KNUCKLES", 16))) {
+		size_t topSize = 0, chipSize = 0;
+		u8* top = systemFile("sk.bin", &topSize);
+		u8* chip = systemFile("sk2chip.bin", &chipSize);
+		if (!top) {
+			loadError("The lock-on cartridge needs sk.bin in the system folder.");
+		} else if (!mdLockOn(top, topSize, chip, chipSize)) {
+			loadError("This game can't go under the lock-on cartridge.");
+		}
+		free(top), free(chip);
+	}
+	return true;
 }
 
 static bool loadMs(void) {

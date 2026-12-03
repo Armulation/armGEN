@@ -216,6 +216,7 @@ struct MdCart {
 	u8 romBank[8];
 	u8 ramEnable, ramWritable, eepromEnable;
 	u8 board;        // MD_BOARD_*
+	u16* upmem;      // a lock-on cartridge's second ROM, at $300000 while $a130f1 bit 0 is set
 	struct M24c* m24c;  // the save EEPROM, if there is one
 	u8 rsda, wsda, wscl;
 	u8 jcartSelect;
@@ -367,6 +368,10 @@ extern struct Md md;
 // md.c
 bool mdLoad(const u8* rom, size_t size, const char* name, int region);  // region: MD_* or -1 to pick
 void mdSetPads(int first, int second);
+// The game loaded, under a lock-on cartridge: its 2 MiB at $000000, the game's ROM (2 MiB or less,
+// repeated) at $200000, and its second ROM (256 KiB, optional) at $300000 while $a130f1 bit 0 is set.
+// Not in ares. False (and the game alone) if the game is too big or on a board of its own.
+bool mdLockOn(const u8* top, size_t topSize, const u8* chip, size_t chipSize);
 // A different device (MD_PAD_*) plugged into a port of the game running now.
 void mdPlug(int port, int device);
 // What a game keeps when the power is off: the cartridge's save RAM or EEPROM, and a Mega CD's backup RAM

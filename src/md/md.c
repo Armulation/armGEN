@@ -229,6 +229,9 @@ static u16 cartRead(unsigned upper, unsigned lower, u32 address, u16 data) {
 	if (bank > 0x3f) {
 		return data;
 	}
+	if (c->upmem && c->ramEnable && address >= 0x300000) {
+		return c->upmem[address >> 1 & 0x1ffff];
+	}
 	u32 offset = bank << 19 | (address & 0x7ffff);
 	if (offset >= c->romSize * 2) {
 		return data;
@@ -1189,6 +1192,29 @@ static void identifyStorage32x(const u8* rom, size_t size) {
 
 static int padTypes[2] = {MD_PAD_CONTROL, MD_PAD_CONTROL};
 
+bool mdLockOn(const u8* top, size_t topSize, const u8* chip, size_t chipSize) {
+	struct MdCart* c = &md.cart;
+	if (topSize != 2 << 20 || c->board != MD_BOARD_STANDARD || c->romSize > 1 << 20 || md.mega32X || md.megaCD) {
+		return false;
+	}
+	u16* rom = malloc(sizeof(u16) * (2 << 20));
+	for (u32 n = 0; n < 1 << 20; ++n) {
+		rom[n] = (u16) (top[n * 2] << 8 | top[n * 2 + 1]);
+		rom[(1 << 20) + n] = c->rom[n & c->romMask];
+	}
+	free(c->rom);
+	c->rom = rom;
+	c->romSize = 2 << 20, c->romMask = (2 << 20) - 1;
+	if (chip && chipSize == 256 << 10) {
+		c->upmem = malloc(sizeof(u16) * (128 << 10));
+		for (u32 n = 0; n < 128 << 10; ++n) {
+			c->upmem[n] = (u16) (chip[n * 2] << 8 | chip[n * 2 + 1]);
+		}
+	}
+	mdPower(false);
+	return true;
+}
+
 // A mouse as it is when it is plugged in: its lines high and the first nibbles it sends.
 static void plugMice(void) {
 	static const u8 status[10] = {0x0, 0xb, 0xf, 0xf};
@@ -1350,7 +1376,7 @@ bool mdStateLoad(const u8* state, size_t size) {
 	struct Md live = md;
 	memcpy(&md, at, sizeof(md));
 	at += sizeof(md);
-	md.cart.rom = live.cart.rom, md.cart.ram = live.cart.ram, md.cart.m24c = live.cart.m24c;
+	md.cart.rom = live.cart.rom, md.cart.ram = live.cart.ram, md.cart.m24c = live.cart.m24c, md.cart.upmem = live.cart.upmem;
 	md.megasd.disc = live.megasd.disc;
 	md.canvas = live.canvas, md.picture = live.picture, md.shown = live.shown;
 	md.held = live.held, md.heldCount = live.heldCount, md.heldAt = live.heldAt, md.heldCapacity = live.heldCapacity;
@@ -1556,6 +1582,7 @@ void mdUnload(void) {
 		mcd.disc = NULL;
 	}
 	free(md.cart.rom);
+	free(md.cart.upmem);
 	free(md.cart.ram);
 	free(md.cart.m24c);
 	free(md.canvas);
