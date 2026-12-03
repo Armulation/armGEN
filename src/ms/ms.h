@@ -205,6 +205,8 @@ void msUnload(void);
 void msPower(void);
 // The devices plugged into the two controller ports (MS_DEVICE_*), for games loaded from now on.
 void msSetDevices(int first, int second);
+// A copy of the console's BIOS for games loaded from now on (NULL: none, the cartridge runs at once).
+void msSetBios(const u8* rom, size_t size);
 // Runs to the end of the frame: ms.picture is it.
 void msRunFrame(void);
 int msScreenHeight(void);

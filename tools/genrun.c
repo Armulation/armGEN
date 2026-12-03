@@ -8,7 +8,8 @@
 // env: FRAMELOG (a line per frame: its number and the picture's hash), AUDIOOUT (prefix: each sound
 // chip's samples as 16-bit, in <prefix>.<chip>), INPUT=1 (buttons pressed on a schedule), RAWOUT and
 // RAWFRAME (one frame's canvas), REGION (NTSC-U, NTSC-J or PAL instead of the game's first choice),
-// PPMOUT (the last frame as a picture), NOHASH=1 (no hashes made, for timing)
+// PPMOUT (the last frame as a picture), NOHASH=1 (no hashes made, for timing), PAD (what is in the
+// controller ports: see below), BIOSROM (a Master System's or Game Gear's BIOS)
 #include "../src/md/m32x.h"
 #include "../src/md/mcd.h"
 #include "../src/md/md.h"
@@ -510,6 +511,16 @@ int main(int argc, char** argv) {
 		}
 	}
 	msSetDevices(device, MS_DEVICE_GAMEPAD);
+	// BIOSROM=file: the console's BIOS.
+	if (getenv("BIOSROM")) {
+		FILE* f = fopen(getenv("BIOSROM"), "rb");
+		static u8 bios[1 << 20];
+		size_t got = f ? fread(bios, 1, sizeof(bios), f) : 0;
+		if (f) {
+			fclose(f);
+		}
+		msSetBios(bios, got);
+	}
 	if (!msLoad(gg ? MS_GAME_GEAR : MS_MASTER_SYSTEM_I, region, rom, size, &game, NULL, 0)) {
 		fprintf(stderr, "can't load the game\n");
 		return 1;

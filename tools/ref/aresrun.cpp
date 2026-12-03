@@ -8,7 +8,7 @@
 // chip's samples as 16-bit, in <prefix>.<chip>), INPUT=1 (buttons pressed on a schedule), RAWOUT and
 // RAWFRAME (one frame's canvas), REGION (NTSC-U, NTSC-J or PAL instead of the game's first choice), PAD (6:
 // six-button pads; mouse: a Mega Mouse in the first port; on a Master System paddle, sportspad, phaser,
-// mdpad, md6 or mouse there),
+// mdpad, md6 or mouse there), BIOSROM (a Master System's or Game Gear's BIOS),
 // NOHASH=1 (no hashes made, for timing)
 #include <ares/ares.hpp>
 #include <mia/mia.hpp>
@@ -267,6 +267,12 @@ auto nall::main(Arguments arguments) -> void {
   } else if(md) {
     if(!ares::MegaDrive::load(root, {"[Sega] Mega Drive (", region, ")"})) std::exit(1);
   } else {
+    //BIOSROM=file: the console's BIOS
+    if(auto path = std::getenv("BIOSROM")) {
+      runner.firmware = mia::System::create(gg ? "Game Gear" : "Master System");
+      if(!runner.firmware || runner.firmware->load(path) != successful) { std::fprintf(stderr, "can't load %s\n", path); std::exit(1); }
+      runner.system = runner.firmware->pak;
+    }
     if(!ares::MasterSystem::load(root, {gg ? "[Sega] Game Gear (" : "[Sega] Master System (", region, ")"})) std::exit(1);
   }
   auto slot = root->find<ares::Node::Port>("Cartridge Slot");

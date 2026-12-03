@@ -703,6 +703,20 @@ void msUnload(void) {
 }
 
 static int deviceTypes[2] = {MS_DEVICE_GAMEPAD, MS_DEVICE_GAMEPAD};
+static u8* biosBytes;
+static size_t biosSize;
+
+void msSetBios(const u8* rom, size_t size) {
+	free(biosBytes);
+	biosBytes = NULL, biosSize = 0;
+	if (rom && size) {
+		biosBytes = malloc(size);
+		if (biosBytes) {
+			memcpy(biosBytes, rom, size);
+			biosSize = size;
+		}
+	}
+}
 
 void msSetDevices(int first, int second) {
 	deviceTypes[0] = first;
@@ -751,6 +765,12 @@ bool msLoad(int model, int region, const u8* rom, size_t size, const struct MsGa
 		}
 		if (save) {
 			memcpy(ms.cart.ram, save, saveSize < game->ram ? saveSize : game->ram);
+		}
+	}
+	if (biosBytes) {
+		ms.bios.rom = memoryMake(biosBytes, (u32) biosSize, &ms.bios.mask);
+		if (!ms.bios.rom) {
+			return false;
 		}
 	}
 	msPower();
