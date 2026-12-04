@@ -13,29 +13,6 @@
 #include <string.h>
 #include <strings.h>
 
-static inline u8 bcdEncode(unsigned value) {
-	return (u8) ((value & 0xff) / 10 << 4 | (value & 0xff) % 10);
-}
-
-static inline u8 bcdDecode(u8 value) {
-	return (u8) ((value >> 4) * 10 + (value & 15));
-}
-
-static inline bool bcdValid(u8 value) {
-	return (value & 0x0f) <= 9 && (value >> 4) <= 9;
-}
-
-static u16 crc16(const u8* data, int size) {
-	u16 crc = 0;
-	while (size--) {
-		crc ^= (u16) (*data++ << 8);
-		for (int bit = 0; bit < 8; ++bit) {
-			crc = (u16) (crc << 1 ^ (crc & 0x8000 ? 0x1021 : 0));
-		}
-	}
-	return (u16) ~crc;
-}
-
 // An MSF that isn't one is 0:0 and frame 255 in ares.
 void discMsfFromAba(i32 aba, u8 msf[3]) {
 	i32 frames = aba;
@@ -109,7 +86,7 @@ static void sessionReset(struct DiscSession* s) {
 }
 
 static inline void qFinish(u8* q) {
-	u16 crc = crc16(q, 10);
+	u16 crc = subqCrc(q);
 	q[10] = (u8) (crc >> 8);
 	q[11] = (u8) crc;
 }
@@ -137,12 +114,12 @@ static u8* sessionEncode(const struct DiscSession* s, u32 sectors) {
 				u8* q = toQ(lba);
 				q[0] = (u8) (track->control << 4 | 1);
 				q[1] = 0x00;
-				q[2] = bcdEncode(trackID);
+				q[2] = U8_to_BCD(trackID);
 				discMsfFromLba(lba, msf);
-				q[3] = bcdEncode(msf[0]), q[4] = bcdEncode(msf[1]), q[5] = bcdEncode(msf[2]);
+				q[3] = U8_to_BCD(msf[0]), q[4] = U8_to_BCD(msf[1]), q[5] = U8_to_BCD(msf[2]);
 				q[6] = 0x00;
 				discMsfFromAba(track->indices[1].lba + DISC_TRACK1_PREGAP, msf);
-				q[7] = bcdEncode(msf[0]), q[8] = bcdEncode(msf[1]), q[9] = bcdEncode(msf[2]);
+				q[7] = U8_to_BCD(msf[0]), q[8] = U8_to_BCD(msf[1]), q[9] = U8_to_BCD(msf[2]);
 				qFinish(q);
 				if (++lba >= 0) {
 					break;
@@ -157,13 +134,13 @@ static u8* sessionEncode(const struct DiscSession* s, u32 sectors) {
 				q[1] = 0x00;
 				q[2] = (u8) (0xa0 + point);
 				discMsfFromLba(lba, msf);
-				q[3] = bcdEncode(msf[0]), q[4] = bcdEncode(msf[1]), q[5] = bcdEncode(msf[2]);
+				q[3] = U8_to_BCD(msf[0]), q[4] = U8_to_BCD(msf[1]), q[5] = U8_to_BCD(msf[2]);
 				q[6] = 0x00;
 				if (point == 2) {
 					discMsfFromAba(s->leadOut.lba + DISC_TRACK1_PREGAP, msf);
-					q[7] = bcdEncode(msf[0]), q[8] = bcdEncode(msf[1]), q[9] = bcdEncode(msf[2]);
+					q[7] = U8_to_BCD(msf[0]), q[8] = U8_to_BCD(msf[1]), q[9] = U8_to_BCD(msf[2]);
 				} else {
-					q[7] = bcdEncode(point == 0 ? s->firstTrack : s->lastTrack);
+					q[7] = U8_to_BCD(point == 0 ? s->firstTrack : s->lastTrack);
 					q[8] = 0x00, q[9] = 0x00;
 				}
 				qFinish(q);
@@ -190,8 +167,8 @@ static u8* sessionEncode(const struct DiscSession* s, u32 sectors) {
 				memset(toP(lba), indexID == 0 ? 0xff : 0x00, 12);
 				u8* q = toQ(lba);
 				q[0] = (u8) (track->control << 4 | 1);
-				q[1] = bcdEncode((unsigned) trackID);
-				q[2] = bcdEncode((unsigned) indexID);
+				q[1] = U8_to_BCD((unsigned) trackID);
+				q[2] = U8_to_BCD((unsigned) indexID);
 				if (indexID == 0 && discIndexValid(&track->indices[1])) {
 					i32 remaining = track->indices[1].lba - lba;
 					discMsfFromAba(remaining < 0 ? 0 : remaining, msf);
@@ -199,10 +176,10 @@ static u8* sessionEncode(const struct DiscSession* s, u32 sectors) {
 					i32 elapsed = lba - track->indices[1].lba;
 					discMsfFromAba(elapsed < 0 ? 0 : elapsed, msf);
 				}
-				q[3] = bcdEncode(msf[0]), q[4] = bcdEncode(msf[1]), q[5] = bcdEncode(msf[2]);
+				q[3] = U8_to_BCD(msf[0]), q[4] = U8_to_BCD(msf[1]), q[5] = U8_to_BCD(msf[2]);
 				q[6] = 0x00;
 				discMsfFromAba(lba + DISC_TRACK1_PREGAP, msf);
-				q[7] = bcdEncode(msf[0]), q[8] = bcdEncode(msf[1]), q[9] = bcdEncode(msf[2]);
+				q[7] = U8_to_BCD(msf[0]), q[8] = U8_to_BCD(msf[1]), q[9] = U8_to_BCD(msf[2]);
 				qFinish(q);
 			}
 			end = index->lba;
@@ -220,10 +197,10 @@ static u8* sessionEncode(const struct DiscSession* s, u32 sectors) {
 		q[1] = 0xaa;
 		q[2] = 0x01;
 		discMsfFromAba(rel, msf);
-		q[3] = bcdEncode(msf[0]), q[4] = bcdEncode(msf[1]), q[5] = bcdEncode(msf[2]);
+		q[3] = U8_to_BCD(msf[0]), q[4] = U8_to_BCD(msf[1]), q[5] = U8_to_BCD(msf[2]);
 		q[6] = 0x00;
 		discMsfFromAba(s->leadOut.lba + rel + DISC_TRACK1_PREGAP, msf);
-		q[7] = bcdEncode(msf[0]), q[8] = bcdEncode(msf[1]), q[9] = bcdEncode(msf[2]);
+		q[7] = U8_to_BCD(msf[0]), q[8] = U8_to_BCD(msf[1]), q[9] = U8_to_BCD(msf[2]);
 		qFinish(q);
 	}
 #undef toP
@@ -232,7 +209,7 @@ static u8* sessionEncode(const struct DiscSession* s, u32 sectors) {
 }
 
 static inline bool qValid(const u8* q) {
-	u16 crc = crc16(q, 10);
+	u16 crc = subqCrc(q);
 	return q[10] == (u8) (crc >> 8) && q[11] == (u8) crc;
 }
 
@@ -268,10 +245,10 @@ static bool sessionDecode(struct DiscSession* s, const u8* data, u32 sectors) {
 			continue;
 		}
 		u8 control = q[0] >> 4, point = q[2];
-		if (bcdValid(point) && bcdDecode(point) <= 99) {
-			struct DiscTrack* track = &s->tracks[bcdDecode(point)];
+		if (BCD_is_valid(point) && BCD_to_U8(point) <= 99) {
+			struct DiscTrack* track = &s->tracks[BCD_to_U8(point)];
 			track->control = control;
-			track->indices[1].lba = abaFromMsf(bcdDecode(q[7]), bcdDecode(q[8]), bcdDecode(q[9]));
+			track->indices[1].lba = abaFromMsf(BCD_to_U8(q[7]), BCD_to_U8(q[8]), BCD_to_U8(q[9]));
 			if (track->indices[1].lba != DISC_INVALID_LBA) {
 				track->indices[1].lba -= DISC_TRACK1_PREGAP;
 			} else {
@@ -279,13 +256,13 @@ static bool sessionDecode(struct DiscSession* s, const u8* data, u32 sectors) {
 			}
 		}
 		if (point == 0xa0) {
-			s->firstTrack = bcdDecode(q[7]);
+			s->firstTrack = BCD_to_U8(q[7]);
 		}
 		if (point == 0xa1) {
-			s->lastTrack = bcdDecode(q[7]);
+			s->lastTrack = BCD_to_U8(q[7]);
 		}
 		if (point == 0xa2) {
-			s->leadOut.lba = abaFromMsf(bcdDecode(q[7]), bcdDecode(q[8]), bcdDecode(q[9])) - DISC_TRACK1_PREGAP;
+			s->leadOut.lba = abaFromMsf(BCD_to_U8(q[7]), BCD_to_U8(q[8]), BCD_to_U8(q[9])) - DISC_TRACK1_PREGAP;
 		}
 	}
 	if (s->leadOut.lba == DISC_INVALID_LBA) {
@@ -300,7 +277,7 @@ static bool sessionDecode(struct DiscSession* s, const u8* data, u32 sectors) {
 		if (!qValid(q) || (q[0] & 15) != 1) {
 			continue;
 		}
-		u8 trackID = bcdDecode(q[1]), indexID = bcdDecode(q[2]);
+		u8 trackID = BCD_to_U8(q[1]), indexID = BCD_to_U8(q[2]);
 		if (trackID == 0 || trackID > 99 || indexID > 99) {
 			continue;
 		}
@@ -312,7 +289,7 @@ static bool sessionDecode(struct DiscSession* s, const u8* data, u32 sectors) {
 		if (discIndexValid(index)) {
 			continue;
 		}
-		index->lba = abaFromMsf(bcdDecode(q[7]), bcdDecode(q[8]), bcdDecode(q[9])) - DISC_TRACK1_PREGAP;
+		index->lba = abaFromMsf(BCD_to_U8(q[7]), BCD_to_U8(q[8]), BCD_to_U8(q[9])) - DISC_TRACK1_PREGAP;
 	}
 #undef toQ
 	if (discIndexValid(&s->tracks[1].indices[1]) && !discIndexValid(&s->tracks[1].indices[0])) {
