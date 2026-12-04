@@ -458,6 +458,9 @@ static void eventWait(u32 clocks) {
 	switch (mcd.stage) {
 	case 0:
 		step(clocks);
+		if (armgenMode == MODE_FAST) {
+			break;  // (Fast stops only at the end of an instruction: see mcdLoop)
+		}
 		YIELD(1);
 	}
 	finish();
@@ -539,6 +542,9 @@ static u8 choose(void) {
 
 static NOINLINE void mcdLoop(void) {
 	while (true) {
+		if (armgenMode == MODE_FAST && !mcd.running && md.cpuThread.clock < mcd.thread.clock) {
+			return;
+		}
 		if (mcd.running) {
 			m68k = mcd.start;
 		} else {
