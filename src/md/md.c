@@ -1600,8 +1600,15 @@ static u32 drawnRows(void) {
 	return md.drawnFirst <= md.drawnLast ? md.drawnLast - md.drawnFirst + 1 : 0;
 }
 
+// The finished pictures not yet returned (the 68000 held up while the VDP finished more than one frame):
+// the newest, and the older ones queued.
+static u32 waitingPictures(u32 pending, u32 heldCount, u32 heldAt) {
+	return pending ? 1 + (heldCount - heldAt) : 0;
+}
+
 size_t mdStateSize(void) {
 	size_t size = sizeof(struct StateHeader) + sizeof(md) + cartRamBytes() + (size_t) drawnRows() * MD_SCREEN_WIDTH * sizeof(u32);
+	size += (size_t) waitingPictures(md.pending, md.heldCount, md.heldAt) * MD_SCREEN_WIDTH * md.rows * sizeof(u32);
 	if (md.megaCD) {
 		size += sizeof(mcd);
 	}
@@ -1640,6 +1647,16 @@ void mdStateSave(u8* state) {
 	at += cartRamBytes();
 	if (drawnRows()) {
 		memcpy(at, md.canvas + (size_t) md.drawnFirst * MD_SCREEN_WIDTH, (size_t) drawnRows() * MD_SCREEN_WIDTH * sizeof(u32));
+		at += (size_t) drawnRows() * MD_SCREEN_WIDTH * sizeof(u32);
+	}
+	size_t const picture = (size_t) MD_SCREEN_WIDTH * md.rows * sizeof(u32);
+	if (md.pending) {
+		memcpy(at, md.picture, picture);
+		at += picture;
+		for (u32 n = md.heldAt; n < md.heldCount; ++n) {
+			memcpy(at, md.held[n], picture);
+			at += picture;
+		}
 	}
 }
 
@@ -1657,7 +1674,14 @@ bool mdStateLoad(const u8* state, size_t size) {
 	memcpy(&first, at + offsetof(struct Md, drawnFirst), sizeof(first));
 	memcpy(&last, at + offsetof(struct Md, drawnLast), sizeof(last));
 	size_t rows = first <= last ? last - first + 1 : 0;
-	if (size != sizeof(h) + sizeof(md) + (md.megaCD ? sizeof(mcd) : 0) + (md.mega32X ? sizeof(m32x) + 2 : 0) + h.ram + rows * MD_SCREEN_WIDTH * sizeof(u32)
+	u32 pending, heldCount, heldAt;
+	memcpy(&pending, at + offsetof(struct Md, pending), sizeof(pending));
+	memcpy(&heldCount, at + offsetof(struct Md, heldCount), sizeof(heldCount));
+	memcpy(&heldAt, at + offsetof(struct Md, heldAt), sizeof(heldAt));
+	size_t const picture = (size_t) MD_SCREEN_WIDTH * md.rows * sizeof(u32);
+	u32 const pictures = heldAt <= heldCount ? waitingPictures(pending, heldCount, heldAt) : 0;
+	if (heldAt > heldCount || pictures > 64 ||
+	    size != sizeof(h) + sizeof(md) + (md.megaCD ? sizeof(mcd) : 0) + (md.mega32X ? sizeof(m32x) + 2 : 0) + h.ram + rows * MD_SCREEN_WIDTH * sizeof(u32) + pictures * picture
 	    || (rows && (u64) last * MD_SCREEN_WIDTH >= (u64) MD_SCREEN_WIDTH * md.rows)) {
 		return false;
 	}
@@ -1709,6 +1733,20 @@ bool mdStateLoad(const u8* state, size_t size) {
 	memset(md.canvas, 0, sizeof(u32) * MD_SCREEN_WIDTH * md.rows);
 	if (drawnRows()) {
 		memcpy(md.canvas + (size_t) md.drawnFirst * MD_SCREEN_WIDTH, at, (size_t) drawnRows() * MD_SCREEN_WIDTH * sizeof(u32));
+		at += (size_t) drawnRows() * MD_SCREEN_WIDTH * sizeof(u32);
+	}
+	md.heldAt = md.heldCount = 0;
+	if (pictures) {
+		memcpy(md.picture, at, picture);
+		at += picture;
+		for (u32 n = 1; n < pictures; ++n) {
+			if (md.heldCount == md.heldCapacity) {
+				md.held = realloc(md.held, sizeof(u32*) * ++md.heldCapacity);
+				md.held[md.heldCount] = malloc(picture);
+			}
+			memcpy(md.held[md.heldCount++], at, picture);
+			at += picture;
+		}
 	}
 	waited = mdSoundDue = md.cpuThread.clock;
 	return true;

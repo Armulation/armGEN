@@ -109,7 +109,8 @@ static bool muted;  // AUDIOFROM: no sound written before that frame
 // LOCK=1: each frame run in Exact, then again in MODE from the same state, and what came out compared
 // (the picture, each sound chip's samples, the work RAM); the run goes on from Exact's. LOCKLOG=file: a
 // line for each frame that differs. LOCKROWS=frame: that frame's differences in detail, on stderr, and
-// with WRITELOG=file each side's sound chip writes in it.
+// with WRITELOG=file each side's sound chip writes in it. LOCKBASE=1: both runs in MODE (a check of its
+// save states).
 static int lockSide = -1;  // the run the samples are kept for: 0 Exact's, 1 the other's (-1: not locking)
 static int lockChip;       // the chip a sample is from
 struct LockSound {
@@ -199,7 +200,7 @@ static void lockFrame(uint64_t frame, const struct Lock* l) {
 			lockSound[side][chip].count = 0;
 		}
 	}
-	armgenMode = MODE_EXACT;
+	armgenMode = getenv("LOCKBASE") ? (u8) lockMode : MODE_EXACT;  // LOCKBASE=1: both runs in MODE (a state round trip each frame)
 	lockSide = 0;
 	bool const logging = getenv("WRITELOG") && getenv("LOCKROWS") && frame == strtoull(getenv("LOCKROWS"), NULL, 10);
 	if (logging) {
