@@ -26,8 +26,8 @@ cmake -S . -B build
 cmake --build build
 ```
 
-The `arqulators` submodule is Arqulators, the code the Arqulation emulators share: here libchdr for CHD
-discs, the recompilers' code generators, the libretro core's pieces (options, soft patches, the composite
+The `arqulators` submodule is Arqulators, the code the Arqulation emulators share: here the disc reader (CHDs,
+cue sheets with their audio files, ISOs and others), the recompilers' code generators, the libretro core's pieces (options, soft patches, the composite
 filter) and `retrorun`, which runs any libretro core headless.
 
 ## Checking against ares

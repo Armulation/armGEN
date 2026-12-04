@@ -615,7 +615,7 @@ void mcdPower(bool reset) {
 	mcdCddPower();
 }
 
-void mcdLoad(const u8* bios, size_t size, struct Disc* disc) {
+void mcdLoad(const u8* bios, size_t size, struct CompactDisc* disc) {
 	void (*pcmSample)(double, double) = mcd.pcmSample;
 	void (*cddSample)(double, double) = mcd.cddSample;
 	void (*trace)(u32, u32) = mcd.trace;

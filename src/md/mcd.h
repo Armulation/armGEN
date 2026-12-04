@@ -7,7 +7,7 @@
 #define ARQ_GEN_MCD_H
 
 #include "../common.h"
-#include "../disc.h"
+#include "../compactdisc.h"
 #include "../m68k.h"
 
 // Sega Mega CD, ares's (ares/md/mcd): the second 68000 with what it carries along as its clock moves on
@@ -179,7 +179,7 @@ struct Mcd {
 	struct McdGpu gpu;
 	struct McdPcm pcm;
 	struct McdCdd cdd;
-	struct Disc* disc;
+	struct CompactDisc* disc;
 	// For the tools: called as the processor starts each thing it does (an instruction, an interrupt, a halted wait).
 	void (*trace)(u32 pc, u32 extra);
 	void (*pcmSample)(double left, double right);
@@ -221,7 +221,7 @@ bool mcdDiscRead(i32 sector, u8 data[2352]);  // a sector as it is on the disc; 
 bool mcdWrite(unsigned upper, unsigned lower, u32 address, u16 data);  // its own bus, for the controller's DMA
 void mcdRun(void);                // until it is ahead of the main 68000
 void mcdPower(bool reset);
-void mcdLoad(const u8* bios, size_t size, struct Disc* disc);  // 128 KiB of BIOS; the disc may be NULL
+void mcdLoad(const u8* bios, size_t size, struct CompactDisc* disc);  // 128 KiB of BIOS; the disc may be NULL
 // The main 68000's side.
 u16 mcdReadExternal(unsigned upper, unsigned lower, u32 address, u16 data);
 void mcdWriteExternal(unsigned upper, unsigned lower, u32 address, u16 data);

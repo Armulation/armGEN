@@ -493,7 +493,7 @@ static int megaDrive(const char* path, uint64_t count, bool cd, bool m32) {
 		}
 	} else if (cd) {
 		const char* discPath = cart ? getenv("DISC") : path;
-		struct Disc* disc = discOpen(discPath);
+		struct CompactDisc* disc = compactDiscOpen(discPath);
 		if (!disc) {
 			fprintf(stderr, "can't open the disc\n");
 			return 1;
@@ -517,7 +517,7 @@ static int megaDrive(const char* path, uint64_t count, bool cd, bool m32) {
 		}
 		size_t const biosSize = fread(bios, 1, sizeof(bios), file);
 		fclose(file);
-		disc = discOpen(discPath);
+		disc = compactDiscOpen(discPath);
 		if (cart) {
 			mdLoadCartCd(rom, size, name, bios, biosSize, disc, region);
 		} else {
@@ -525,7 +525,7 @@ static int megaDrive(const char* path, uint64_t count, bool cd, bool m32) {
 		}
 	} else if (getenv("MDPLUS")) {
 		// MDPLUS=cue: an MD+ game's tracks.
-		struct Disc* disc = discOpen(getenv("MDPLUS"));
+		struct CompactDisc* disc = compactDiscOpen(getenv("MDPLUS"));
 		md.megasdSample = mdPlusSample;
 		if (!disc || !mdLoadCartMdPlus(rom, size, name, disc, region)) {
 			fprintf(stderr, "can't load the game or its tracks\n");

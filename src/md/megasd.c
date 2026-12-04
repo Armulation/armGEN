@@ -26,15 +26,6 @@
 
 enum { STOPPED, PLAYING, PAUSED };
 
-static const struct DiscFileTrack* fileTrack(unsigned number) {
-	for (u32 t = 0; s.disc && t < s.disc->trackCount; ++t) {
-		if (s.disc->tracks[t].number == number) {
-			return &s.disc->tracks[t];
-		}
-	}
-	return NULL;
-}
-
 static inline u32 bufferLong(u32 at) {
 	return (u32) s.buffer[at] << 24 | s.buffer[at + 1] << 16 | s.buffer[at + 2] << 8 | s.buffer[at + 3];
 }
@@ -68,12 +59,15 @@ static void playTrack(unsigned number, bool loop, i32 loopOffset) {
 		loopSector = start;
 	}
 	// What the cue sheet says about the track's loop comes before what the game asks for.
-	const struct DiscFileTrack* file = fileTrack(number);
-	if (file && file->noLoop) {
-		loop = false;
-	} else if (file && file->loop >= 0) {
-		loop = true;
-		loopSector = start + file->loop < end ? start + file->loop : start;
+	i32 sheetLoop;
+	bool noLoop;
+	if (discLoop(s.disc, number, &sheetLoop, &noLoop)) {
+		if (noLoop) {
+			loop = false;
+		} else if (sheetLoop >= 0) {
+			loop = true;
+			loopSector = start + sheetLoop < end ? start + sheetLoop : start;
+		}
 	}
 	play(start, end, loop, loopSector);
 }
@@ -244,7 +238,7 @@ void mdMegasdSample(void) {
 }
 
 void mdMegasdPower(void) {
-	struct Disc* disc = s.disc;
+	struct CompactDisc* disc = s.disc;
 	memset(&s, 0, sizeof(s));
 	s.disc = disc;
 	s.volume = 0x400;

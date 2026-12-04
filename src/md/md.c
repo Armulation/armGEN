@@ -1727,7 +1727,7 @@ bool mdStateLoad(const u8* state, size_t size) {
 	md.trace = live.trace, md.psgSample = live.psgSample, md.opn2Sample = live.opn2Sample, md.megasdSample = live.megasdSample;
 	memcpy(md.pads, live.pads, sizeof(md.pads));
 	if (md.megaCD) {
-		struct Disc* disc = mcd.disc;
+		struct CompactDisc* disc = mcd.disc;
 		void (*trace)(u32, u32) = mcd.trace;
 		void (*pcmSample)(double, double) = mcd.pcmSample;
 		void (*cddSample)(double, double) = mcd.cddSample;
@@ -1851,7 +1851,7 @@ bool mdLoad32x(const u8* rom, size_t size, const char* name, const u8* vectors, 
 	return loaded;
 }
 
-bool mdLoadCd(const u8* bios, size_t size, struct Disc* disc, int region) {
+bool mdLoadCd(const u8* bios, size_t size, struct CompactDisc* disc, int region) {
 	void (*psgSample)(double) = md.psgSample;
 	void (*opn2Sample)(double, double) = md.opn2Sample;
 	void (*trace)(u32, u32) = md.trace;
@@ -1863,16 +1863,11 @@ bool mdLoadCd(const u8* bios, size_t size, struct Disc* disc, int region) {
 		// As ares's mia: by which region's boot code the disc starts with; any, if it isn't one it knows.
 		region = MD_NTSC_U;
 		u8 sector[2352] = {0};
-		for (u32 t = 0; disc && t < disc->trackCount; ++t) {
-			if (disc->tracks[t].type == 0) {
-				continue;
+		for (unsigned t = 1; disc && t <= 99; ++t) {
+			if (discTrackValid(&disc->session.tracks[t]) && discTrackIsData(&disc->session.tracks[t])) {
+				discRead(disc, disc->session.tracks[t].indices[1].lba, sector);
+				break;
 			}
-			for (u32 i = 0; i < disc->tracks[t].indexCount; ++i) {
-				if (disc->tracks[t].indices[i].number == 1) {
-					discRead(disc, disc->tracks[t].indices[i].lba, sector);
-				}
-			}
-			break;
 		}
 		const u8* data = sector + 16;
 		if (!memcmp(data, "SEGA", 4) && (!memcmp(data + 4, "DISCSYSTEM  ", 12) || !memcmp(data + 4, "BOOTDISC    ", 12))) {
@@ -1916,9 +1911,9 @@ bool mdLoadCd(const u8* bios, size_t size, struct Disc* disc, int region) {
 	return true;
 }
 
-bool mdLoadCartCd(const u8* rom, size_t size, const char* name, const u8* bios, size_t biosSize, struct Disc* disc, int region) {
+bool mdLoadCartCd(const u8* rom, size_t size, const char* name, const u8* bios, size_t biosSize, struct CompactDisc* disc, int region) {
 	if (!mdLoad(rom, size, name, region)) {
-		discClose(disc);
+		compactDiscClose(disc);
 		return false;
 	}
 	md.megaCD = true;
@@ -1927,9 +1922,9 @@ bool mdLoadCartCd(const u8* rom, size_t size, const char* name, const u8* bios, 
 	return true;
 }
 
-bool mdLoadCartMdPlus(const u8* rom, size_t size, const char* name, struct Disc* disc, int region) {
+bool mdLoadCartMdPlus(const u8* rom, size_t size, const char* name, struct CompactDisc* disc, int region) {
 	if (!mdLoad(rom, size, name, region)) {
-		discClose(disc);
+		compactDiscClose(disc);
 		return false;
 	}
 	md.megasd.disc = disc;
@@ -1940,11 +1935,11 @@ bool mdLoadCartMdPlus(const u8* rom, size_t size, const char* name, struct Disc*
 void mdUnload(void) {
 	mdRenderStop();
 	if (md.megasd.disc && !(md.megaCD && mcd.disc == md.megasd.disc)) {
-		discClose(md.megasd.disc);
+		compactDiscClose(md.megasd.disc);
 	}
 	md.megasd.disc = NULL;
 	if (md.megaCD) {
-		discClose(mcd.disc);
+		compactDiscClose(mcd.disc);
 		mcd.disc = NULL;
 	}
 	free(md.cart.rom);

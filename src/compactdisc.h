@@ -3,11 +3,12 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  * Ported from ares (ISC); see LICENSES/ISC-ares.txt. */
-#ifndef ARQ_GEN_DISC_H
-#define ARQ_GEN_DISC_H
+#ifndef ARQ_GEN_COMPACTDISC_H
+#define ARQ_GEN_COMPACTDISC_H
 
 #include "common.h"
-#include "discaudio.h"
+
+struct Disc;
 
 // A compact disc as ares has one (nall/cd, nall/vfs/cdrom): 2352 bytes of data and 96 of subchannel for
 // every sector from the start of the lead-in to the end of the lead-out, and the session read back
@@ -33,43 +34,24 @@ struct DiscSession {
 	u8 firstTrack, lastTrack;
 };
 
-struct Disc {
+struct CompactDisc {
 	struct DiscSession session;
 	u32 sectors;      // in the whole image, from the lead-in
 	u8* subchannel;   // 96 bytes for each
-	// Where the sectors are read from: a CHD, or the files a cue sheet names.
-	void* chd;
-	u32 hunkBytes;
-	u8* hunk;
-	i32 hunkNumber;
-	void* files[100];  // FILE*
-	struct DiscAudio* audio[100];  // the files that are compressed audio, decoded instead of read
-	u32 fileCount;
-	struct DiscFileTrack {
-		u8 number, type;  // type: 0 audio, 1 raw data, 2 MODE1 (2048 bytes a sector)
-		bool swap;        // audio kept high byte first (a CHD's)
-		i32 loop;         // a cue sheet's "REM LOOP": the sector of the track to go back to (-1: none given)
-		bool noLoop;      // a cue sheet's "REM NOLOOP"
-		struct {
-			u8 number;
-			i32 lba, end;
-			i32 chdLba;   // in the CHD, or -1
-			i32 file;     // which of the files, or -1
-			u64 offset;   // of the index's first sector in it
-		} indices[4];
-		u8 indexCount;
-	} tracks[100];
-	u32 trackCount;
+	struct Disc* image;  // Arqulators' reader, which the sectors come from
 };
 
-// A .chd, or a .cue with the .bin or .wav files it names beside it. NULL if it can't be opened.
-struct Disc* discOpen(const char* path);
-void discClose(struct Disc* disc);
-// A sector's data as it is in ares's image: zeros where the disc has none.
-void discRead(struct Disc* disc, i32 lba, u8 data[2352]);
+// A disc image Arqulators reads (a .chd, a .cue with the files it names, an .iso, an .m3u, a .zip or
+// .7z holding one...). NULL if it can't be opened.
+struct CompactDisc* compactDiscOpen(const char* path);
+void compactDiscClose(struct CompactDisc* disc);
+// A sector's 2352 bytes: zeros in the lead-in; gaps and the lead-out as the disc has them.
+void discRead(struct CompactDisc* disc, i32 lba, u8 data[2352]);
+// A track's loop point from the cue sheet ("REM LOOP n", n sectors into the track, -1 if none; "REM
+// NOLOOP"). False if there is no such track.
+bool discLoop(struct CompactDisc* disc, unsigned track, i32* loop, bool* noLoop);
 // A sector's subchannel: twelve bytes for each of the channels P to W.
-void discMode1Parity(u8* sector);  // fills in bytes 2064 on of a 2352-byte Mode 1 sector
-const u8* discSubchannel(const struct Disc* disc, i32 lba);
+const u8* discSubchannel(const struct CompactDisc* disc, i32 lba);
 
 static inline bool discIndexValid(const struct DiscIndex* index) {
 	return index->lba != DISC_INVALID_LBA;

@@ -7,7 +7,7 @@
 #define ARQ_GEN_MD_H
 
 #include "../common.h"
-#include "../disc.h"
+#include "../compactdisc.h"
 #include "../m24c.h"
 #include "../m68k.h"
 #include "../sn76489.h"
@@ -286,7 +286,7 @@ struct MdSvp {
 
 // MD+: the CD audio of a MegaSD cartridge (megasd.c).
 struct MdMegasd {
-	struct Disc* disc;  // the tracks; NULL: the cartridge isn't one
+	struct CompactDisc* disc;  // the tracks; NULL: the cartridge isn't one
 	bool open;
 	u16 result;
 	u8 buffer[2048];
@@ -453,12 +453,12 @@ void mdSetTmss(bool on);
 // A Mega CD with its BIOS (128 KiB) and the disc in it, which is closed when another game is loaded.
 // A 32X game, with the 32X's three ROMs: the 68000's vectors (256 bytes) and the two SH-2s' (2048, 1024).
 bool mdLoad32x(const u8* rom, size_t size, const char* name, const u8* vectors, const u8* master, const u8* slave, int region);
-bool mdLoadCd(const u8* bios, size_t size, struct Disc* disc, int region);
+bool mdLoadCd(const u8* bios, size_t size, struct CompactDisc* disc, int region);
 // A cartridge that starts, with a Mega CD attached as well ("mode 1": the cartridge uses the CD unit).
-bool mdLoadCartCd(const u8* rom, size_t size, const char* name, const u8* bios, size_t biosSize, struct Disc* disc, int region);
+bool mdLoadCartCd(const u8* rom, size_t size, const char* name, const u8* bios, size_t biosSize, struct CompactDisc* disc, int region);
 // A cartridge with the audio tracks of an MD+ game (a MegaSD cartridge's; megasd.c). The disc is closed
 // when another game is loaded.
-bool mdLoadCartMdPlus(const u8* rom, size_t size, const char* name, struct Disc* disc, int region);
+bool mdLoadCartMdPlus(const u8* rom, size_t size, const char* name, struct CompactDisc* disc, int region);
 // A copy of the SVP chip's own ROM (2 KiB): games loaded from now on use it. NULL: none, and the chip
 // starts as that ROM is seen to leave it (svp.c).
 void mdSetSvpRom(const u8* rom);  // MD_PAD_*: the pads games loaded from now on find plugged in

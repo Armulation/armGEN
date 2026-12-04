@@ -5,7 +5,7 @@
 #include "options.h"
 #include "patch.h"
 
-#include "disc.h"
+#include "compactdisc.h"
 #include "md/m32x.h"
 #include "md/mcd.h"
 #include "md/md.h"
@@ -37,7 +37,7 @@ static retro_log_printf_t logPrintf;
 enum { SYSTEM_NONE, SYSTEM_MD, SYSTEM_MCD, SYSTEM_32X, SYSTEM_MS, SYSTEM_GG, SYSTEM_SG, SYSTEM_SC };
 static int systemKind;
 static bool loaded;
-static struct Disc* disc;
+static struct CompactDisc* disc;
 static char gamePath[4096];
 
 static bool megaDrive(void) {
@@ -1408,7 +1408,7 @@ static void applyCheats(void) {
 
 enum { DISCS_MOST = 16 };
 static char discPaths[DISCS_MOST][4096];
-static struct Disc* discs[DISCS_MOST];  // those opened; the one in the drive is the core's to close
+static struct CompactDisc* discs[DISCS_MOST];  // those opened; the one in the drive is the core's to close
 static unsigned discCount, discIndex, initialIndex;
 static bool discEjected;
 
@@ -1456,7 +1456,7 @@ static bool setEjectState(bool ejected) {
 		mcd.disc = NULL;
 	} else if (discIndex < discCount) {
 		if (!discs[discIndex]) {
-			discs[discIndex] = discOpen(discPaths[discIndex]);
+			discs[discIndex] = compactDiscOpen(discPaths[discIndex]);
 		}
 		mcd.disc = discs[discIndex];
 	}
@@ -1494,7 +1494,7 @@ static bool replaceImageIndex(unsigned index, const struct retro_game_info* info
 		return false;
 	}
 	if (discs[index] && discs[index] != mcd.disc) {
-		discClose(discs[index]);
+		compactDiscClose(discs[index]);
 	}
 	discs[index] = NULL;
 	if (!info) {
@@ -1546,7 +1546,7 @@ static bool getImageLabel(unsigned index, char* label, size_t length) {
 static void closeDiscs(void) {
 	for (unsigned n = 0; n < DISCS_MOST; ++n) {
 		if (discs[n] && discs[n] != mcd.disc) {
-			discClose(discs[n]);
+			compactDiscClose(discs[n]);
 		}
 		discs[n] = NULL;
 	}
@@ -1689,7 +1689,7 @@ static bool loadMd(void) {
 	if (arqHasExtension(gamePath, "cue") || arqHasExtension(gamePath, "chd") || arqHasExtension(gamePath, "iso") || arqHasExtension(gamePath, "m3u")) {
 		systemKind = SYSTEM_MCD;
 		readPlaylist();
-		disc = discOpen(discPaths[discIndex]);
+		disc = compactDiscOpen(discPaths[discIndex]);
 		if (!disc) {
 			loadError("Can't read the disc.");
 			return false;
@@ -1703,7 +1703,7 @@ static bool loadMd(void) {
 			loadError("The Mega CD needs %s in the system folder.", names[region]);
 			return false;
 		}
-		disc = discOpen(discPaths[discIndex]);  // the core has the first one now, and closes it on loading again
+		disc = compactDiscOpen(discPaths[discIndex]);  // the core has the first one now, and closes it on loading again
 		mcd.pcmSample = pcmStereo;
 		mcd.cddSample = cddaStereo;
 		bool ok = disc && mdLoadCd(bios, size, disc, region);
@@ -1743,7 +1743,7 @@ static bool loadMd(void) {
 		}
 		free(text);
 		if (megasd) {
-			disc = discOpen(path);
+			disc = compactDiscOpen(path);
 			if (disc && mdLoadCartMdPlus(game, gameSize, name, disc, region)) {
 				return true;
 			}
@@ -1751,7 +1751,7 @@ static bool loadMd(void) {
 			static const char* const names[] = {"bios_CD_J.bin", "bios_CD_U.bin", "bios_CD_E.bin"};
 			mdLoad(game, gameSize, name, region);
 			u8* bios = systemFile(names[md.region], &size);
-			disc = bios ? discOpen(path) : NULL;
+			disc = bios ? compactDiscOpen(path) : NULL;
 			if (disc) {
 				systemKind = SYSTEM_MCD;
 				mcd.pcmSample = pcmStereo;
