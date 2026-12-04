@@ -6,7 +6,7 @@
 #include "sg.h"
 
 #include "../memory.h"
-#include "../sha256.h"
+#include "sha256.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -553,7 +553,7 @@ bool sgLoad(const u8* rom, size_t size, int region) {
 	sg.colorburst = sg.region == SG_PAL ? 4433618.75 * 4.0 / 5.0 : 315.0 / 88.0 * 1000000.0;
 
 	u8 digest[32];
-	sha256(rom, size, digest);
+	arqSha256(rom, size, digest);
 	u32 ram = 0;
 	for (size_t n = 0; n < sizeof(sgGames) / sizeof(sgGames[0]); ++n) {
 		if (!memcmp(sgGames[n].sha256, digest, 32)) {

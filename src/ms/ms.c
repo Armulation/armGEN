@@ -6,7 +6,7 @@
 #include "ms.h"
 
 #include "../memory.h"
-#include "../sha256.h"
+#include "sha256.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -697,7 +697,7 @@ static bool validHeader(const u8* rom, size_t size) {
 
 void msIdentify(const u8* rom, size_t size, bool gameGear, bool smsExtension, struct MsGame* game) {
 	u8 digest[32];
-	sha256(rom, size, digest);
+	arqSha256(rom, size, digest);
 	*game = (struct MsGame) { .board = MS_BOARD_SEGA, .ram = 32 * 1024 };
 	const struct KnownGame* table = gameGear ? gameGearGames : masterSystemGames;
 	size_t const count = gameGear ? sizeof(gameGearGames) / sizeof(*gameGearGames) : sizeof(masterSystemGames) / sizeof(*masterSystemGames);

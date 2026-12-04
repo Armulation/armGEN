@@ -9,7 +9,7 @@
 #include "m32x.h"
 #include "mcd.h"
 
-#include "../sha256.h"
+#include "sha256.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -1194,7 +1194,7 @@ static const struct MdGame {
 
 static bool hashIs(const u8* data, size_t size, const char* hex) {
 	u8 digest[32];
-	sha256(data, size, digest);
+	arqSha256(data, size, digest);
 	for (int n = 0; n < 32; ++n) {
 		unsigned byte;
 		sscanf(hex + n * 2, "%2x", &byte);
@@ -1268,7 +1268,7 @@ static void identifyStorage(u8* rom, size_t* length) {
 	struct MdCart* c = &md.cart;
 	size_t size = *length;
 	u8 digest[32];
-	sha256(rom, size, digest);
+	arqSha256(rom, size, digest);
 	u32 offset = 0;
 	if (!memcmp(&rom[0x180], "GM MK-1563 -00", 14) && size == 4 << 20) {
 		offset = 0x200000;
