@@ -116,11 +116,15 @@ static inline u16 vramRead(u32 address) {
 
 static void vramWrite(u32 address, u16 data) {
 	address &= 0xffff;
+	u32 offset = v.vram.mode == 0 ? address & 0x7fff : vramOffset(address);
 	if (v.vram.mode == 0) {
-		v.vram.memory[address & 0x7fff] = data;
+		v.vram.memory[offset] = data;
 	} else {
-		u16* word = &v.vram.memory[vramOffset(address)];
+		u16* word = &v.vram.memory[offset];
 		*word = address & 1 ? (u16) ((*word & 0x00ff) | (data & 0xff) << 8) : (u16) ((*word & 0xff00) | (data & 0xff));
+	}
+	if (mdRenderThreaded) {
+		mdRenderVram(offset, v.vram.memory[offset]);
 	}
 	spriteWrite(address, data);
 }
@@ -152,6 +156,9 @@ static inline void vsramWrite(u32 address, u16 data) {
 		return;
 	}
 	v.vsram.memory[address] = data & 0x7ff;
+	if (mdRenderThreaded) {
+		mdRenderVsram(address, data & 0x7ff);
+	}
 }
 
 static inline u16 cramColor(u32 address) {
@@ -166,6 +173,9 @@ static inline u16 cramRead(u32 address) {
 static inline void cramWrite(u32 address, u16 data) {
 	data = (u16) (BITS(data, 1, 3) << 0 | BITS(data, 5, 7) << 3 | BITS(data, 9, 11) << 6);
 	v.cram.memory[address & 63] = data;
+	if (mdRenderThreaded) {
+		mdRenderCram(address, data);
+	}
 	v.cram.bus.data = data;
 	v.cram.bus.active = 1;
 }
@@ -1072,6 +1082,13 @@ static void dacDot(u32 hpos, u32 color) {
 	}
 	u32 px = 5 << 9 | (color & 0x1ff);
 	u32* out = &md.canvas[v.dac.pixels + index];
+	if (mdRenderThreaded && armgenMode == MODE_FAST && !md.mega32X) {
+		// (After the line it is on, which the thread draws.)
+		struct MdLine* l = mdLineNext(true);
+		l->dot = 1, l->out = out, l->color = (u16) color, l->h40 = h40();
+		mdLineSubmit(l);
+		return;
+	}
 	out[0] = px;
 	out[1] = px;
 	out[2] = px;
@@ -1392,6 +1409,7 @@ static inline void tickEnd(bool wide, bool refresh) {
 }
 
 static void frame(void) {
+	mdRenderFence();
 	if (md.pending) {
 		// The frame before hasn't been returned yet: kept aside, since its buffer is drawn on next.
 		if (md.heldAt == md.heldCount) {
@@ -1480,32 +1498,50 @@ static void columnPixels(bool wide, u32 block) {
 
 // Fast: a line's layers and sprites drawn at once as it starts, from what the VDP holds then: what the
 // slots would have fetched with nothing changing during the line (and the line before, for the sprites).
-// What the slots draw over it (a CRAM write's dot) is drawn after. The fetches are those of the slots, column by column, without their state;
-// the scroll and window values are still latched in their own slots in the line before.
+// What the slots draw over it (a CRAM write's dot) is drawn after. The scroll and window values are still
+// latched in their own slots in the line before. The line is kept as an MdLine, which mdDrawLine draws from
+// the VDP's memories or a thread's copies of them.
 
-// A layer's pixels for the line, into its pixels from 16 on, as layerPatternFetch leaves them.
-static void fastLayer(struct MdLayer* layer, bool a, bool wide) {
-	u32 const interlace = v.io.interlaceMode == 3;
-	u32 const columns = wide ? 20 : 16;
-	u32 const y = interlace ? vcounter() << 1 | v.state.field : vcounter();
-	u32 const hscroll = layer->hscroll;  // (as hscrollFetch latched it in the line before)
-	u32 hmask = 32 * (1 + v.layers.nametableWidth) - 1, vmask = 32 * (1 + v.layers.nametableHeight) - 1;
-	if (v.layers.nametableHeight == 2) {
+static inline u16 lineVram(const struct MdLine* l, const u16* vram, u32 address) {
+	address &= 0xffff;
+	if (!l->vramMode) {
+		return vram[address & 0x7fff];
+	}
+	u16 word = vram[vramOffset(address)];
+	u8 data = (u8) (address & 1 ? word >> 8 : word);
+	return (u16) (data << 8 | data);
+}
+
+static inline u16 lineVsram(const u16* vsram, u32 address) {
+	address &= 63;
+	return vsram[address >= 40 ? 0 : address];
+}
+
+// A layer's pixels for the line, from 16 on, as layerPatternFetch leaves them (layer 0: A, with the window).
+static void drawLayer(const struct MdLine* l, int which, u8* pixels, const u16* vram, const u16* vsram) {
+	bool const a = which == 0;
+	u32 const interlace = l->interlace;
+	u32 const columns = l->wide ? 20 : 16;
+	u32 const y = interlace ? (u32) l->vcounter << 1 | l->field : l->vcounter;
+	u32 const hscroll = l->layers[which].hscroll;
+	u32 hmask = 32 * (1u + l->nametableWidth) - 1, vmask = 32 * (1u + l->nametableHeight) - 1;
+	if (l->nametableHeight == 2) {
 		vmask = (32 * (1 + 3) - 1) & ~(1u << 6);
 	}
-	if (v.layers.nametableWidth == 2) {
+	if (l->nametableWidth == 2) {
 		hmask = 31, vmask = 0;
 	}
-	u32 const planeAddress = layer->nametableAddress & 0x7fff;
-	u32 const windowAddress = (h40() ? v.window.nametableAddress & ~0x400 : v.window.nametableAddress) & 0x7fff;
-	u32 const windowHmask = h40() ? 63 : 31;
-	u32 const fullVscroll = layer->vscroll;  // (vscrollFetch's)
+	u32 const planeAddress = l->layers[which].nametable & 0x7fff;
+	u32 const generator = l->layers[which].generator;
+	u32 const windowAddress = (l->h40 ? l->windowNametable & ~0x400 : l->windowNametable) & 0x7fff;
+	u32 const windowHmask = l->h40 ? 63 : 31;
+	u32 const fullVscroll = l->layers[which].vscroll;
 	struct MdU128 colors = {0, 0}, extras = {0, 0};
 	u8 windowed[2] = {0, 0};
 	for (i32 k = -1; k < (i32) columns; ++k) {
 		u32 vscroll = fullVscroll;
-		if (v.layers.vscrollMode) {
-			vscroll = k < 0 ? (h40() ? vsramRead(38) & vsramRead(39) : 0) & 0x3ff : vsramRead((u32) k << 1 | !a) & 0x3ff;
+		if (l->vscrollMode) {
+			vscroll = k < 0 ? (l->h40 ? lineVsram(vsram, 38) & lineVsram(vsram, 39) : 0) & 0x3ff : lineVsram(vsram, (u32) k << 1 | !a) & 0x3ff;
 		}
 		u32 attrAddress = planeAddress, attrHmask = hmask, attrVmask = vmask, attrHscroll = hscroll, attrVscroll = vscroll;
 		if (a) {
@@ -1513,7 +1549,7 @@ static void fastLayer(struct MdLayer* layer, bool a, bool wide) {
 				windowed[0] = windowed[1] = 0;
 			} else {
 				windowed[0] = windowed[1];
-				windowed[1] = (((i32) k << 4 < v.window.latch.hoffset) ^ v.window.latch.hdirection) || (((i32) vcounter() < v.window.latch.voffset) ^ v.window.latch.vdirection);
+				windowed[1] = (((i32) k << 4 < l->windowHoffset) ^ l->windowHdirection) || (((i32) l->vcounter < l->windowVoffset) ^ l->windowVdirection);
 				if (windowed[1]) {
 					attrAddress = windowAddress, attrHmask = windowHmask, attrVmask = 31, attrHscroll = 0, attrVscroll = 0;
 				}
@@ -1525,7 +1561,7 @@ static void fastLayer(struct MdLayer* layer, bool a, bool wide) {
 		u32 tileY = ly >> (3 + interlace) & attrVmask;
 		u32 mapAddress = (attrAddress + ((tileY * (1u + attrHmask) + (u32) tileX) & 0xfff)) & 0x7fff;
 		for (int n = 0; n < 2; ++n) {
-			u16 data = vramRead(mapAddress);
+			u16 data = lineVram(l, vram, mapAddress);
 			mapAddress = (mapAddress + 1) & 0x7fff;
 			u32 mapped = (BITS(data, 0, 10) << (4 + interlace)) & 0x7fff;
 			u32 pixelY = ly & (7 + interlace * 8);
@@ -1535,14 +1571,14 @@ static void fastLayer(struct MdLayer* layer, bool a, bool wide) {
 			u32 pattern = (mapped + (pixelY << 1)) & 0x7fff;
 			u32 extra = BIT(data, 15) << 2 | BITS(data, 13, 14);
 			shiftIn(&extras, extra * 0x11111111u);
-			u32 row = (u32) vramRead(layer->generatorAddress | pattern) << 16 | vramRead(layer->generatorAddress | ((pattern + 1) & 0x7fff));
+			u32 row = (u32) lineVram(l, vram, generator | pattern) << 16 | lineVram(l, vram, generator | ((pattern + 1) & 0x7fff));
 			shiftIn(&colors, BIT(data, 11) ? hflip(row) : row);
 		}
 		if (k < 0) {
 			continue;
 		}
 		u32 const fine = attrHscroll & 15;
-		u8* out = &layer->pixels[(k + 1) * 16];
+		u8* out = &pixels[(k + 1) * 16];
 		if (!(windowed[0] && !windowed[1] && (hscroll & 15))) {
 			u64 c = fine ? colors.lo >> fine * 4 | colors.hi << (64 - fine * 4) : colors.lo;
 			u64 e = fine ? extras.lo >> fine * 4 | extras.hi << (64 - fine * 4) : extras.lo;
@@ -1564,6 +1600,150 @@ static void fastLayer(struct MdLayer* layer, bool a, bool wide) {
 			*out++ = (u8) (color | (extra & 4) << 5);
 		}
 	}
+}
+
+// Sixteen pixels as dacColumn draws them (no shadow and highlight), from the layers' and sprites' pixels.
+static inline void composeColumn(u32* out, const u8* a8, const u8* b8, const u8* s8, u8 background, const u16* cram, bool wide) {
+	u8 index[16], backdrop[16];
+#if defined(VDP_SSE2) || defined(VDP_NEON)
+#if defined(VDP_SSE2)
+	typedef __m128i V;
+#define LOAD(p) _mm_loadu_si128((const __m128i*) (p))
+#define AND(p, q) _mm_and_si128(p, q)
+#define OR(p, q) _mm_or_si128(p, q)
+#define ANDNOT(p, q) _mm_andnot_si128(q, p)
+#define SOLID(p) _mm_xor_si128(_mm_cmpeq_epi8(_mm_and_si128(p, _mm_set1_epi8(0x0f)), _mm_setzero_si128()), _mm_set1_epi8(-1))
+#define HIGH(p) _mm_cmplt_epi8(p, _mm_setzero_si128())
+#define SET(n) _mm_set1_epi8((char) (n))
+#define STORE(p, q) _mm_storeu_si128((__m128i*) (p), q)
+#else
+	typedef uint8x16_t V;
+#define LOAD(p) vld1q_u8(p)
+#define AND(p, q) vandq_u8(p, q)
+#define OR(p, q) vorrq_u8(p, q)
+#define ANDNOT(p, q) vbicq_u8(p, q)
+#define SOLID(p) vtstq_u8(p, vdupq_n_u8(0x0f))
+#define HIGH(p) vtstq_u8(p, vdupq_n_u8(0x80))
+#define SET(n) vdupq_n_u8((u8) (n))
+#define STORE(p, q) vst1q_u8(p, q)
+#endif
+	V a = LOAD(a8), b = LOAD(b8), s = LOAD(s8);
+	V aSolid = SOLID(a), bSolid = SOLID(b), sSolid = SOLID(s);
+	V aAbove = AND(aSolid, HIGH(a)), bAbove = AND(bSolid, HIGH(b)), sAbove = AND(sSolid, HIGH(s));
+	V useA = OR(aAbove, ANDNOT(aSolid, bAbove));
+	V useB = ANDNOT(bSolid, useA);
+	V useS = OR(sAbove, ANDNOT(ANDNOT(sSolid, bAbove), aAbove));
+	V shown = OR(AND(s, useS), ANDNOT(OR(AND(a, useA), AND(b, useB)), useS));
+	V none = ANDNOT(ANDNOT(ANDNOT(SET(-1), useS), useA), useB);
+	STORE(index, OR(ANDNOT(AND(shown, SET(0x3f)), none), AND(SET(background & 0x3f), none)));
+	STORE(backdrop, AND(none, SET(1)));
+#undef LOAD
+#undef AND
+#undef OR
+#undef ANDNOT
+#undef SOLID
+#undef HIGH
+#undef SET
+#undef STORE
+#else
+	struct MdPixel g = {background, 0, 1};
+	for (u32 n = 0; n < 16; ++n) {
+		struct MdPixel pa = pixelOf(a8[n]), pb = pixelOf(b8[n]), ps = pixelOf(s8[n]);
+		const struct MdPixel* bg = pixelAbove(&pa) || (pixelSolid(&pa) && !pixelAbove(&pb)) ? &pa : pixelSolid(&pb) ? &pb : &g;
+		const struct MdPixel* fg = pixelAbove(&ps) || (pixelSolid(&ps) && !pixelAbove(&pb) && !pixelAbove(&pa)) ? &ps : bg;
+		index[n] = fg->color & 0x3f;
+		backdrop[n] = fg->backdrop;
+	}
+#endif
+	for (u32 n = 0; n < 16; ++n) {
+		u32 color = (u32) backdrop[n] << 11 | 1 << 9 | cram[index[n]];
+#if defined(VDP_SSE2)
+		_mm_storeu_si128((__m128i*) out, _mm_set1_epi32((int) color));
+#elif defined(VDP_NEON)
+		vst1q_u32(out, vdupq_n_u32(color));
+#else
+		out[0] = color;
+		out[1] = color;
+		out[2] = color;
+		out[3] = color;
+#endif
+		if (wide) {
+			out += 4;
+		} else {
+			out[4] = color;
+			out += 5;
+		}
+	}
+}
+
+// A pixel with shadow and highlight on, as dacPixel draws it.
+static inline u32 shadowPixel(u8 a8, u8 b8, u8 s8, u8 background, const u16* cram) {
+	struct MdPixel g = {background, 0, 1};
+	struct MdPixel a = pixelOf(a8), b = pixelOf(b8), s = pixelOf(s8);
+	const struct MdPixel* bg = pixelAbove(&a) || (pixelSolid(&a) && !pixelAbove(&b)) ? &a : pixelSolid(&b) ? &b : &g;
+	const struct MdPixel* fg = pixelAbove(&s) || (pixelSolid(&s) && !pixelAbove(&b) && !pixelAbove(&a)) ? &s : bg;
+	struct MdPixel pixel = *fg;
+	u32 mode = a.priority || b.priority;  // 0 shadow, 1 normal, 2 highlight
+	if (fg == &s) {
+		switch (s.color) {
+		case 0x0e:
+		case 0x1e:
+		case 0x2e:
+			mode = 1;
+			break;
+		case 0x3e:
+			mode += 1;
+			pixel = *bg;
+			break;
+		case 0x3f:
+			mode = 0;
+			pixel = *bg;
+			break;
+		default:
+			mode |= s.priority;
+			break;
+		}
+	}
+	return (u32) pixel.backdrop << 11 | mode << 9 | cram[pixel.color & 63];
+}
+
+// A line of the picture (or a CRAM dot), from the VDP's memories or a copy of them.
+void mdDrawLine(const struct MdLine* l, const u16* vram, const u16* vsram, const u16* cram) {
+	u32 const dots = l->wide ? 4 : 5;
+	if (l->dot) {
+		for (u32 n = 0; n < (l->h40 ? 4u : 5u); ++n) {
+			l->out[n] = 5 << 9 | (l->color & 0x1ff);
+		}
+		return;
+	}
+	u32 const pixels = l->wide ? 320 : 256;
+	if (!l->den || l->top) {
+		u32 px = 5 << 9 | cram[l->background & 63];
+		for (u32 n = 0; n < pixels * dots; ++n) {
+			l->out[n] = px;
+		}
+		return;
+	}
+	u8 a[352], b[352];
+	drawLayer(l, 0, a, vram, vsram);
+	drawLayer(l, 1, b, vram, vsram);
+	u32* out = l->out;
+	if (!l->shadowHighlight) {
+		for (u32 x = 0; x < pixels; x += 16, out += 16 * dots) {
+			composeColumn(out, &a[16 + x], &b[16 + x], &l->sprites[x], l->background, cram, l->wide);
+		}
+		return;
+	}
+	for (u32 x = 0; x < pixels; ++x, out += dots) {
+		u32 color = shadowPixel(a[16 + x], b[16 + x], l->sprites[x], l->background, cram);
+		for (u32 n = 0; n < dots; ++n) {
+			out[n] = color;
+		}
+	}
+}
+
+void mdDrawLineLive(const struct MdLine* l) {
+	mdDrawLine(l, v.vram.memory, v.vsram.memory, v.cram.memory);
 }
 
 // The lines the VDP blanks, by the counter.
@@ -1666,15 +1846,28 @@ static void fastLine(bool wide) {
 	if (v.dac.pixels < 0) {
 		return;
 	}
-	v.den = displayEnable();
-	if (v.den && !v.top) {
-		fastLayer(&v.layerA, true, wide);
-		fastLayer(&v.layerB, false, wide);
+	struct MdLine* l = mdLineNext(!md.mega32X);
+	l->out = &md.canvas[v.dac.active];
+	l->dot = 0;
+	l->wide = wide, l->h40 = h40(), l->top = v.top, l->den = displayEnable();
+	l->interlace = v.io.interlaceMode == 3, l->field = v.state.field, l->vcounter = (u16) vcounter();
+	l->shadowHighlight = v.io.shadowHighlightEnable, l->background = v.io.backgroundColor, l->vramMode = v.vram.mode;
+	l->hscrollMode = v.layers.hscrollMode, l->vscrollMode = v.layers.vscrollMode;
+	l->nametableWidth = v.layers.nametableWidth, l->nametableHeight = v.layers.nametableHeight;
+	const struct MdLayer* layers[2] = {&v.layerA, &v.layerB};
+	for (int n = 0; n < 2; ++n) {
+		l->layers[n].hscroll = layers[n]->hscroll, l->layers[n].vscroll = layers[n]->vscroll;
+		l->layers[n].nametable = layers[n]->nametableAddress, l->layers[n].generator = layers[n]->generatorAddress;
+	}
+	l->windowNametable = v.window.nametableAddress;
+	l->windowHoffset = v.window.latch.hoffset, l->windowVoffset = v.window.latch.voffset;
+	l->windowHdirection = v.window.latch.hdirection, l->windowVdirection = v.window.latch.vdirection;
+	if (l->den && !l->top) {
 		fastSprites(wide);
+		memcpy(l->sprites, v.sprite.pixels, sizeof(l->sprites));
 	}
-	for (u32 block = 0; block < (wide ? 20u : 16u); ++block) {
-		columnPixels(wide, block);
-	}
+	mdLineSubmit(l);
+	v.dac.active += (wide ? 320 : 256) * (wide ? 4 : 5);
 }
 
 // One slot: this line is one per source line, since where it stops is named by the line number.
@@ -2218,6 +2411,7 @@ void mdVdpPower(bool reset) {
 		memset(v.vram.memory, 0, sizeof(v.vram.memory));
 		memset(v.vsram.memory, 0, sizeof(v.vsram.memory));
 		memset(v.cram.memory, 0, sizeof(v.cram.memory));
+		mdRenderSync();
 	}
 	v.vram.mode = 0;
 	v.vram.refreshing = 0;

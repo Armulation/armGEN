@@ -72,6 +72,22 @@ struct MdLayer {
 	} mappings[2];
 };
 
+// Fast: what one line of the picture is drawn from (vdp.c's fastLine), as it starts: so the drawing can be
+// left to a thread of its own (vdpthread.c), with its own copy of the VDP's memories.
+struct MdLine {
+	u32* out;  // where its first column goes on the canvas; for a CRAM dot, where the dot goes
+	u8 dot;    // a CRAM dot (its colour in "color") instead of a line
+	u8 wide, h40, top, den, interlace, field, shadowHighlight, background, vramMode;
+	u8 hscrollMode, vscrollMode, nametableWidth, nametableHeight;
+	u16 vcounter, color;
+	struct {
+		u16 hscroll, vscroll, nametable, generator;
+	} layers[2];
+	u16 windowNametable, windowHoffset, windowVoffset;
+	u8 windowHdirection, windowVdirection;
+	u8 sprites[320];  // the line's sprite pixels, drawn as it starts
+};
+
 struct MdVdp {
 	// Where its line is: the case to go on from (0: a new line), and what the line keeps between slots.
 	u32 pc;
@@ -509,11 +525,24 @@ static inline bool mdApuBusOwnerCPU(void) {
 }
 
 // vdp.c
+void mdDrawLine(const struct MdLine* l, const u16* vram, const u16* vsram, const u16* cram);
+void mdDrawLineLive(const struct MdLine* l);
 void mdVdpRun(void);
 void mdVdpSync(void);
 void mdVdpPower(bool reset);
 void mdPsgRunTo(u64 until);
 void mdVdpUnsettle(void);
+// vdpthread.c
+struct MdLine* mdLineNext(bool threaded);
+void mdLineSubmit(struct MdLine* l);
+void mdRenderVram(u32 address, u16 data);
+void mdRenderVsram(u32 address, u16 data);
+void mdRenderCram(u32 address, u16 data);
+void mdRenderFence(void);
+void mdRenderSync(void);
+void mdRenderStop(void);
+void mdRenderThreads(bool on);
+extern bool mdRenderThreaded;  // a thread is drawing
 void mdOpn2RunTo(u64 until);
 void mdApuRunFast(void);
 extern u64 mdSoundDue;

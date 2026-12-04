@@ -1628,6 +1628,7 @@ static u8 waitingIndex(const struct Thread* waiting) {
 }
 
 void mdStateSave(u8* state) {
+	mdRenderFence();  // the canvas drawn
 	struct StateHeader h = {"armGEN", (u32) mdStateSize(), md.mega32X, md.megaCD, cartRamBytes()};
 	memcpy(state, &h, sizeof(h));
 	u8* at = state + sizeof(h);
@@ -1666,6 +1667,7 @@ void mdStateSave(u8* state) {
 }
 
 bool mdStateLoad(const u8* state, size_t size) {
+	mdRenderFence();  // nothing left drawing on the canvas
 	struct StateHeader h;
 	if (size < sizeof(h)) {
 		return false;
@@ -1753,6 +1755,7 @@ bool mdStateLoad(const u8* state, size_t size) {
 			at += picture;
 		}
 	}
+	mdRenderSync();
 	waited = mdSoundDue = md.cpuThread.clock;
 	return true;
 }
@@ -1930,6 +1933,7 @@ bool mdLoadCartMdPlus(const u8* rom, size_t size, const char* name, struct Disc*
 }
 
 void mdUnload(void) {
+	mdRenderStop();
 	if (md.megasd.disc && !(md.megaCD && mcd.disc == md.megasd.disc)) {
 		discClose(md.megasd.disc);
 	}

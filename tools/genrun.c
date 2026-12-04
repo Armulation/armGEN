@@ -11,7 +11,7 @@
 // PPMOUT (the last frame as a picture), NOHASH=1 (no hashes made, for timing), PAD (what is in the
 // controller ports: see below), BIOSROM (a Master System's or Game Gear's BIOS), SAVEIN and SAVEOUT
 // (see saveIn), TAPE and TYPE (the SC-3000's: see sg1000), MODE (exact, balanced or fast), LOCK=1 with
-// LOCKLOG, LOCKROWS and WRITELOG (see lockFrame)
+// LOCKLOG, LOCKROWS and WRITELOG (see lockFrame), THREADS=0 (Fast's lines drawn without a thread)
 #include "../src/md/m32x.h"
 #include "../src/md/mcd.h"
 #include "../src/md/md.h"
@@ -801,6 +801,7 @@ int main(int argc, char** argv) {
 		armgenMode = getenv("LOCK") ? MODE_EXACT : (u8) lockMode;
 	}
 	lockLog = getenv("LOCKLOG") ? fopen(getenv("LOCKLOG"), "w") : NULL;
+	mdRenderThreads(!getenv("THREADS") || strcmp(getenv("THREADS"), "0"));
 	if (!strcmp(argv[1], "sg") || !strcmp(argv[1], "sc")) {
 		sgSetModel(!strcmp(argv[1], "sc") ? SG_SC3000 : SG_SG1000);
 		return sg1000(argv[2], strtoull(argv[3], NULL, 10));

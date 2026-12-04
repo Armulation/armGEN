@@ -9,7 +9,7 @@ endif()
 add_compile_options(-Wall -Wextra)
 
 # The emulator: the chips the consoles share, then each console.
-add_library(armgen STATIC src/memory.c src/sha256.c src/sound.c src/sn76489.c src/m24c.c src/ym2413.c src/ym2612.c src/ms/ms.c src/ms/vdp.c src/ms/cart.c src/md/md.c src/md/vdp.c src/md/apu.c src/md/apufast.c src/md/svp.c src/md/megasd.c src/md/mcd.c src/md/mcdcpu.c src/md/m32x.c src/disc.c src/discaudio.c src/sg/sg.c src/sg/vdp.c)
+add_library(armgen STATIC src/memory.c src/sha256.c src/sound.c src/sn76489.c src/m24c.c src/ym2413.c src/ym2612.c src/ms/ms.c src/ms/vdp.c src/ms/cart.c src/md/md.c src/md/vdp.c src/md/vdpthread.c src/md/apu.c src/md/apufast.c src/md/svp.c src/md/megasd.c src/md/mcd.c src/md/mcdcpu.c src/md/m32x.c src/disc.c src/discaudio.c src/sg/sg.c src/sg/vdp.c)
 target_include_directories(armgen PUBLIC src)
 # CHD discs. (libchdr's own warnings aren't ours to fix.)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
@@ -20,6 +20,8 @@ add_library(armgen_audio STATIC deps/audio/decoders.c)
 target_compile_options(armgen_audio PRIVATE -w)
 target_link_libraries(armgen armgen_audio)
 target_link_libraries(armgen m)
+find_package(Threads REQUIRED)
+target_link_libraries(armgen Threads::Threads)
 
 # genrun, the headless runner the checks against ares use.
 add_executable(genrun tools/genrun.c)

@@ -120,6 +120,10 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"batches, fastest; its timing differences are too small to see or hear. Saved states load in any "
 		"mode. (So far only the Mega Drive's Balanced and Fast differ from Exact.)",
 		NULL, "system", { { "Fast", NULL }, { "Balanced", NULL }, { "Exact", NULL }, { NULL, NULL } }, "Fast" },
+	{ "armgen_threads", "Fast Mode Threads", NULL,
+		"Fast mode's picture drawn on a thread of its own, as the device's cores allow. Off keeps it on the "
+		"main thread, for devices whose cores are busy.",
+		NULL, "system", { { "On", NULL }, { "Off", NULL }, { NULL, NULL } }, "On" },
 	{ "armgen_region", "Region", NULL,
 		"The console's region: NTSC-U and NTSC-J at 60 frames a second, PAL at 50. Auto follows the game. "
 		"Changing it restarts the game.",
@@ -272,6 +276,7 @@ static int percent(const char* key) {
 static void readOptions(void) {
 	optionsRefresh(environment);
 	armgenMode = optionIs(environment, "armgen_mode", "Exact") ? MODE_EXACT : optionIs(environment, "armgen_mode", "Balanced") ? MODE_BALANCED : MODE_FAST;
+	mdRenderThreads(!optionIs(environment, "armgen_threads", "Off"));
 	psgVolume = percent("armgen_psg_volume") / 100.0;
 	fmVolume = percent("armgen_fm_volume") / 100.0;
 	cdVolume = percent("armgen_cd_volume") / 100.0;
