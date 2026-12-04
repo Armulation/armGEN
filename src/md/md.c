@@ -176,7 +176,8 @@ static void catchUp(void) {
 
 // The 68000's clock moved on, and the parts behind it catch up.
 // Balanced: the Z80 still keeps step with the 68000 (its bus cycles take the 68000's), and the sound chips
-// it reaches are brought to where the 68000 was at its wait before, as in Exact.
+// it reaches are brought to where the 68000 was at its wait before, as in Exact. Fast: the Z80 catches up
+// with the rest, and the chips are brought to its own clock (apu.c).
 u64 mdSoundDue;
 static u64 waited;  // the 68000's clock at its last wait
 
@@ -187,7 +188,7 @@ static inline void cpuWait(u32 clocks) {
 	if (md.cpuThread.clock >= catchAt) {
 		mdSoundDue = before;
 		catchUp();
-	} else if (md.apuThread.clock < md.cpuThread.clock) {
+	} else if (armgenMode == MODE_BALANCED && md.apuThread.clock < md.cpuThread.clock) {
 		mdSoundDue = md.vdpDue = before;
 		mdApuRun();
 		md.vdpDue = md.cpuThread.clock;

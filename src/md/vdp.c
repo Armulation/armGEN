@@ -1924,8 +1924,9 @@ void mdVdpWrite(unsigned upper, unsigned lower, u32 address, u16 data) {
 	case 0x14:
 		// A byte written to an even address doesn't reach the PSG.
 		if (lower) {
-			if (armgenMode != MODE_EXACT && md.active == MD_ACTIVE_APU && md.psgThread.clock < mdSoundDue) {
-				mdPsgRunTo(mdSoundDue);  // Balanced: the PSG is behind the Z80 that writes to it
+			u64 due = armgenMode == MODE_FAST ? md.apuThread.clock : mdSoundDue;
+			if (armgenMode != MODE_EXACT && md.active == MD_ACTIVE_APU && md.psgThread.clock < due) {
+				mdPsgRunTo(due);  // Balanced and Fast: the PSG is behind the Z80 that writes to it
 			}
 			sn76489Write(&v.psg.chip, (u8) data);
 		}

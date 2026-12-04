@@ -115,10 +115,11 @@ static bool sibling(const char* path, const char* extension, char* out, size_t s
 
 static struct retro_core_option_v2_definition optionDefinitions[] = {
 	{ "armgen_mode", "Mode", NULL,
-		"Exact runs as ares does, clock for clock. Balanced brings the parts of the console up to date "
-		"only when the CPU can see them, faster; it differs from Exact by a sample of sound here and there. "
-		"Saved states load in either mode.",
-		NULL, "system", { { "Balanced", NULL }, { "Exact", NULL }, { NULL, NULL } }, "Balanced" },
+		"Exact runs as ares does, clock for clock. Balanced gives the same results, bringing the parts of "
+		"the console up to date only when the CPU can see them; faster. Fast lets the sound CPU run in "
+		"batches, fastest; its timing differences are too small to see or hear. Saved states load in any "
+		"mode. (So far only the Mega Drive's Balanced and Fast differ from Exact.)",
+		NULL, "system", { { "Fast", NULL }, { "Balanced", NULL }, { "Exact", NULL }, { NULL, NULL } }, "Fast" },
 	{ "armgen_region", "Region", NULL,
 		"The console's region: NTSC-U and NTSC-J at 60 frames a second, PAL at 50. Auto follows the game. "
 		"Changing it restarts the game.",
@@ -270,7 +271,7 @@ static int percent(const char* key) {
 
 static void readOptions(void) {
 	optionsRefresh(environment);
-	armgenMode = optionIs(environment, "armgen_mode", "Exact") ? MODE_EXACT : MODE_BALANCED;
+	armgenMode = optionIs(environment, "armgen_mode", "Exact") ? MODE_EXACT : optionIs(environment, "armgen_mode", "Balanced") ? MODE_BALANCED : MODE_FAST;
 	psgVolume = percent("armgen_psg_volume") / 100.0;
 	fmVolume = percent("armgen_fm_volume") / 100.0;
 	cdVolume = percent("armgen_cd_volume") / 100.0;

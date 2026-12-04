@@ -22,9 +22,11 @@
 
 // One clock step inside a bus event: the 68000 runs if it is now behind, and the Z80 goes on from
 // "id" afterwards. As in ares, the bus request is latched once the Z80 has the turn again.
+// (Fast stops only where the Z80 waits on the 68000's side, ids 2 and 3, and otherwise at the end of an
+// instruction: see apuLoop.)
 #define STEP(clocks, id) \
 	md.apuThread.clock += md.apuThread.scalar * (clocks); \
-	if (md.cpuThread.clock < md.apuThread.clock) { \
+	if (md.cpuThread.clock < md.apuThread.clock && (armgenMode != MODE_FAST || (id) == 2 || (id) == 3)) { \
 		APU.stage = (id); \
 		YIELD_JUMP(APU.yield); \
 	} \
@@ -63,8 +65,9 @@ static inline bool observe(bool value, bool* fresh) {
 
 // Balanced: the YM2612 is behind the Z80 that reaches it.
 static inline void opn2Sync(void) {
-	if (armgenMode != MODE_EXACT && md.active == MD_ACTIVE_APU && md.opn2Thread.clock < mdSoundDue) {
-		mdOpn2RunTo(mdSoundDue);
+	u64 due = armgenMode == MODE_FAST ? md.apuThread.clock : mdSoundDue;
+	if (armgenMode != MODE_EXACT && md.active == MD_ACTIVE_APU && md.opn2Thread.clock < due) {
+		mdOpn2RunTo(due);
 	}
 }
 
@@ -284,6 +287,9 @@ static void apuMain(void) {
 // Until the Z80 is ahead of the 68000.
 static NOINLINE void apuLoop(void) {
 	while (true) {
+		if (armgenMode == MODE_FAST && !md.apu.running && md.cpuThread.clock < md.apuThread.clock) {
+			return;
+		}
 		if (md.apu.running) {
 			md.apu.z80 = md.apu.start;
 		} else {
