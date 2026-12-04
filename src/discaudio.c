@@ -5,7 +5,7 @@
 
 #define STB_VORBIS_HEADER_ONLY
 #include "../deps/audio/stb_vorbis.c"
-#include "../deps/libchdr/include/dr_libs/dr_flac.h"
+#include "../arqulators/deps/libchdr/include/dr_libs/dr_flac.h"
 #include "../deps/audio/dr_mp3.h"
 
 #include <stdio.h>
