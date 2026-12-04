@@ -270,10 +270,10 @@ static inline void shLDSMPR(struct SH2* S, u32 m) {
 }
 
 static inline void shMACW(struct SH2* S, u32 m, u32 n) {
-  s16 b = readWord(R[m]);
-  R[m] += 2;
   s16 a = readWord(R[n]);
   R[n] += 2;
+  s16 b = readWord(R[m]);
+  R[m] += 2;
   if(!SR.S) {
     MAC = MAC + (s64)a * (s64)b;
   } else {
@@ -284,15 +284,15 @@ static inline void shMACW(struct SH2* S, u32 m, u32 n) {
 }
 
 static inline void shMACL_(struct SH2* S, u32 m, u32 n) {
-  s32 b = readLong(R[m]);
-  R[m] += 4;
   s32 a = readLong(R[n]);
   R[n] += 4;
-  if(!SR.S) {
-    MAC = MAC + (s64)a * (s64)b;
-  } else {
-    MAC = sclamp(48, ((s64)(MAC << 16) >> 16) + (s64)a * (s64)b);
+  s32 b = readLong(R[m]);
+  R[m] += 4;
+  u64 sum = MAC + (s64)a * (s64)b;
+  if(SR.S && sum > 0x00007fffffffffffull && sum < 0xffff800000000000ull) {
+    sum = (s32)(a ^ b) < 0 ? 0xffff800000000000ull : 0x00007fffffffffffull;
   }
+  MAC = sum;
 }
 
 static inline void shMOV(struct SH2* S, u32 m, u32 n) {

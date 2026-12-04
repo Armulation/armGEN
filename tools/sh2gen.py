@@ -23,30 +23,21 @@ for m in re.finditer(r'^auto SH2::(\w+)\((.*?)\) -> void \{(.*?)^\}', source, re
 	body = re.sub(r'sclamp<(\d+)>\(', r'sclamp(\1, ', body)
 	body = body.replace('(i12)d', 'i12(d)')
 	body = re.sub(r'\bu32\(', '(u32) (', body)
-	# Where ares's instructions differ from the SH-2 (the Hitachi manuals; Mednafen's hardware-checked order
-	# for the MACs' reads): MAC.W and MAC.L read @Rm before @Rn; the saturating MAC.W adds MACL signed (ares:
-	# unsigned); the saturating MAC.L sums in a 48-bit accumulator (ares: all 64 bits); DIV1 Rn,Rn subtracts
-	# or adds Rn as already shifted (ares: as before).
-	if name in ('MACW', 'MACL_'):
-		size = 2 if name == 'MACW' else 4
-		read = 'readWord' if name == 'MACW' else 'readLong'
-		kind = 's16' if name == 'MACW' else 's32'
-		swapped = '  %s b = %s(R[m]);\n  R[m] += %d;\n  %s a = %s(R[n]);\n  R[n] += %d;\n' % (kind, read, size, kind, read, size)
-		original = '  %s a = %s(R[n]);\n  R[n] += %d;\n  %s b = %s(R[m]);\n  R[m] += %d;\n' % (kind, read, size, kind, read, size)
-		if original not in body:
-			sys.exit('not as expected: ' + name)
-		body = body.replace(original, swapped)
+	# Where ares's instructions differ from the SH-2 (the Hitachi manuals, and a hardware test where one
+	# settles what they leave open): the saturating MAC.W adds MACL signed (ares: unsigned); the saturating
+	# MAC.L adds to all 64 bits of MAC and, past 48 bits, saturates by the sign of the operands' product
+	# (sh2test; ares clamps the sum); DIV1 Rn,Rn subtracts or adds Rn as already shifted (ares: as before).
 	if name == 'MACW':
 		body = body.replace('u64 p = (u64)MACL + (s64)a * (s64)b;', 's64 p = (s64)(s32)MACL + (s64)a * (s64)b;')
 	if name == 'MACL_':
 		old = '  MAC = MAC + (s64)a * (s64)b;\n  if(SR.S) MAC = sclamp(48, MAC);'
 		if old not in body:
 			sys.exit('not as expected: ' + name)
-		body = body.replace(old, '''  if(!SR.S) {
-    MAC = MAC + (s64)a * (s64)b;
-  } else {
-    MAC = sclamp(48, ((s64)(MAC << 16) >> 16) + (s64)a * (s64)b);
-  }''')
+		body = body.replace(old, '''  u64 sum = MAC + (s64)a * (s64)b;
+  if(SR.S && sum > 0x00007fffffffffffull && sum < 0xffff800000000000ull) {
+    sum = (s32)(a ^ b) < 0 ? 0xffff800000000000ull : 0x00007fffffffffffull;
+  }
+  MAC = sum;''')
 	if name == 'DIV1':
 		old = '  u64 r = (u32) (R[n] << 1) | SR.T;'
 		if old not in body:
