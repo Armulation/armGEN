@@ -71,6 +71,7 @@ static void shSciRun(struct SH2* S) {
 
 static void shCachePurge(struct SH2* S, unsigned ways) {
 	memset(S->cache.lrus, 0, sizeof(S->cache.lrus));
+	S->cache.changes++;
 	for (unsigned index = 0; index < 64 * ways; ++index) {
 		S->cache.tags[index] |= SH2_INVALID;
 	}
@@ -168,6 +169,7 @@ static u64 shCacheLookup(struct SH2* S, unsigned size, u32 address) {
 	u32 index = way << 6 | entry;
 	c->lrus[entry] = c->lruUpdate[way][lru];
 	c->tags[index] = tag;
+	c->changes++;
 	return SH2_LOOKUP_FILL | index;
 }
 
@@ -216,6 +218,7 @@ static void shCacheWriteAddress(struct SH2* S, u32 address, u32 data) {
 	u32 tag = address >> 10 & 0x7ffff;
 	S->cache.lrus[entry] = data >> 6 & 63;
 	S->cache.tags[S->cache.waySelect << 6 | entry] = tag | invalid << 19;
+	S->cache.changes++;
 }
 
 static void shCachePurgeLine(struct SH2* S, u32 address) {
@@ -224,12 +227,14 @@ static void shCachePurgeLine(struct SH2* S, u32 address) {
 	for (unsigned way = 0; way < 4; ++way) {
 		if (S->cache.tags[way << 6 | entry] == tag) {
 			S->cache.tags[way << 6 | entry] |= SH2_INVALID;
+			S->cache.changes++;
 		}
 	}
 }
 
 static void shCachePower(struct SH2* S) {
 	struct SH2Cache* c = &S->cache;
+	c->changes++;
 	for (unsigned n = 0; n < 64; ++n) {
 		if (BIT(n, 5) == 1 && BIT(n, 4) == 1 && BIT(n, 3) == 1) {
 			c->lruSelect[n] = 0;

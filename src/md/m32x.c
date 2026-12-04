@@ -187,13 +187,14 @@ void m32xVblank(bool line) {
 	m32x.vdp.vblank = line;
 	m32x.shm.vint.active = line;
 	m32x.shs.vint.active = line;
+	wakeBoth(md.cpuThread.clock);  // (the interrupt, and the VDP's status as a poll sees it)
 	if (line) {
-		wakeBoth(md.cpuThread.clock);
 		selectFramebuffer(m32x.vdp.framebufferSelect);
 	}
 }
 
 void m32xHblank(bool line) {
+	wakeBoth(md.cpuThread.clock);
 	if (m32x.vdp.hblank > line) {
 		m32x.vdp.latch.mode = m32x.vdp.mode;
 		m32x.vdp.latch.lines = m32x.vdp.lines;
@@ -208,7 +209,6 @@ void m32xHblank(bool line) {
 			m32x.io.hcounter = 0;
 			m32x.shm.hint.active = 1;
 			m32x.shs.hint.active = 1;
-			wakeBoth(md.cpuThread.clock);
 		}
 	}
 }
@@ -646,7 +646,10 @@ static void writeSdram(unsigned upper, unsigned lower, u32 address, u16 data) {
 
 static u16 readInternal(struct M32xCpu* c, unsigned upper, unsigned lower, u32 address) {
 	struct SH2* S = &c->sh;
-	if (address > 0x3fff && (address < 0x4020 || address > 0x402f) && (address < 0x06000000 || address > 0x0603ffff)) {
+	// (The VDP's status changes only at the 68000's line events, which wake a parked poll, unless a fill is
+	// counting down.)
+	if (address > 0x3fff && (address < 0x4020 || address > 0x402f) && (address < 0x06000000 || address > 0x0603ffff)
+	    && (address != 0x410a || m32x.vdp.framebufferWait)) {
 		c->touches++;
 	}
 	if (address <= 0x00003fff) {

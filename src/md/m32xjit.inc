@@ -26,15 +26,20 @@ enum { JIT_MAX = 32, JIT_TABLE_BITS = 14, JIT_CODE = 16 << 20 };
 enum { JIT_EMPTY, JIT_NATIVE, JIT_INTERPRETED };
 
 struct JitBlock {
-	u32 address, kind;
+	u32 address;
+	u8 kind;
 	bool loop;  // its branch goes back to its start (where a poll is looked for)
+	// A wait it is (parked): a countdown of register wait (dt: turns of it while that's above 1; tst: while
+	// above 0) or, wait 16, a "bra" to itself; per: a turn's clocks. 0: none.
+	u8 wait, waitReg, waitPer;
+	u8 bytes;            // of code that can change (SDRAM, the data array): source, and a copy in jitCopy
+	u32 fetched;         // the cache's changes when its fetches last left its lines there
 	void (*code)(struct SH2* S);
-	const void* source;  // where code that can change came from (SDRAM, the data array), and a copy
-	u32 bytes;
-	u8 copy[2 * (JIT_MAX + 1)];
+	const void* source;
 };
 
 static struct JitBlock jitTable[2][1 << JIT_TABLE_BITS];
+static u8 jitCopy[2][1 << JIT_TABLE_BITS][2 * (JIT_MAX + 1)];
 static a64ins *jitCode, *jitNext, *jitEnd;
 static u8 jitBail;           // an access not made: the block stops before its instruction
 static u32 jitClocks;        // the clocks the block took (left in memory: x0 isn't x86's result register)
@@ -617,6 +622,8 @@ static void jitCompile(struct M32xCpu* c, u32 start, struct JitBlock* b) {
 	b->address = start;
 	b->kind = JIT_INTERPRETED;
 	b->loop = false;
+	b->wait = 0;
+	b->fetched = ~0u;
 	// Which instructions: up to the first branch and its delay slot, or one that can't be in a block.
 	u16 ops[JIT_MAX + 1];
 	const void* source = NULL;
@@ -644,10 +651,24 @@ static void jitCompile(struct M32xCpu* c, u32 start, struct JitBlock* b) {
 			if ((op & 0xf000) != 0x0000 && (op & 0xf000) != 0x4000) {
 				u32 target = (op >> 12) == 0xa || (op >> 12) == 0xb ? address + 4 + (u32) ((i32) ((u32) op << 20) >> 20) * 2
 				                                                     : address + 4 + (u32) (i32) (s8) op * 2;
-				if (target == start && registersOnly) {
-					return;
-				}
 				b->loop = target == start;
+				if (b->loop && registersOnly) {
+					// Only the waits the interpreter would park: a countdown or a "bra" to itself.
+					bool nops = true;
+					for (u32 k = 0; k + 1 < count; k++) {
+						nops &= ops[k] == 0x0009;
+					}
+					if (count && (op & 0xff00) == 0x8b00 && (ops[count - 1] & 0xf0ff) == 0x4010 && nops) {
+						b->wait = 1, b->waitReg = ops[count - 1] >> 8 & 15, b->waitPer = (u8) (count + 1);
+					} else if (count == 1 && (op & 0xff00) == 0x8f00 && (ops[0] & 0xf00f) == 0x2008 && (ops[0] >> 4 & 15) == (ops[0] >> 8 & 15)
+					           && jitWord(c, address + 2, &ops[2], &from) && ops[2] == (0x70ff | (ops[0] & 0x0f00))) {
+						b->wait = 2, b->waitReg = ops[0] >> 8 & 15, b->waitPer = 3;
+					} else if (!count && op == 0xaffe && jitWord(c, address + 2, &ops[1], &from) && ops[1] == 0x0009) {
+						b->wait = 16, b->waitPer = 2;
+					} else {
+						return;  // (left to the interpreter)
+					}
+				}
 			}
 			slot = jitDelayed(op);
 			branch = true;
@@ -666,17 +687,36 @@ static void jitCompile(struct M32xCpu* c, u32 start, struct JitBlock* b) {
 	// Code that can change is compared with this copy before each run.
 	u32 words = count + slot;
 	b->source = source;
-	b->bytes = source ? words * 2 : 0;
+	b->bytes = (u8) (source ? words * 2 : 0);
 	if (source) {
-		memcpy(b->copy, source, b->bytes);
+		memcpy(jitCopy[c == &m32x.shs][b - jitTable[c == &m32x.shs]], source, b->bytes);
 	}
 	bool fetched = start >> 29 <= SH2_AREA_UNCACHED;
 	struct JitCtx x = { .e = { .p = jitNext, .end = jitEnd } };
 	struct A64* e = &x.e;
 	a64ins* entry = e->p;
-	a64_stp_x_pre(e, 29, 30, SP, -32);
+	a64_stp_x_pre(e, 29, 30, SP, -48);
 	a64_stp_x(e, 19, 20, SP, 16);
+	a64_stp_x(e, 21, 22, SP, 32);
 	a64_mov_x(e, 19, 0);
+	// Its fetches are left out (x22 set) while the cache holds code as they last left it: no tag changed
+	// since, and the cache on for code. (Its LRU bits then aren't moved as they would be.)
+	u32 lastFetch = 0;
+	if (fetched) {
+		for (u32 n = 0; n < count; n++) {
+			lastFetch = !n || !((start + 2 * n) & 15) ? n : lastFetch;
+		}
+		a64_mov_w_imm(e, 22, 0);
+		a64_ldrh_w(e, 9, 19, OFF(cache.enable));
+		a64_cmp_w_imm(e, 9, 1);
+		a64ins* off = a64_bcond(e, A64_NE);
+		a64_ldr_w(e, 9, 19, OFF(cache.changes));
+		a64_mov_x_imm(e, 10, (uintptr_t) &b->fetched);
+		a64_ldr_w(e, 10, 10, 0);
+		a64_cmp_w(e, 9, 10);
+		a64_cset_w(e, 22, A64_EQ);
+		a64_patch(off, e->p);
+	}
 	bool id = true;  // ID may be set, by the last instruction or before the block
 	for (u32 n = 0; n < count; n++) {
 		u32 address = start + 2 * n;
@@ -686,11 +726,20 @@ static void jitCompile(struct M32xCpu* c, u32 start, struct JitBlock* b) {
 			while (n + inLine < words && ((address + 2 * inLine) & 15)) {
 				inLine++;
 			}
+			a64ins* skip = a64_cbnz_w(e, 22);
 			jitFetchCall(&x, address, inLine, n);
+			if (n == lastFetch) {
+				a64_ldr_w(e, 9, 19, OFF(cache.changes));
+				a64_mov_x_imm(e, 10, (uintptr_t) &b->fetched);
+				a64_str_w(e, 9, 10, 0);
+			}
+			a64_patch(skip, e->p);
 		}
 		if (branch && n == count - 1) {
 			if (slot && fetched && !((address + 2) & 15)) {
+				a64ins* skip = a64_cbnz_w(e, 22);
 				jitFetchCall(&x, address + 2, 1, n);
+				a64_patch(skip, e->p);
 			}
 			jitBranchNative(&x, op, address, ops[n + 1], n, &id);
 			break;
@@ -715,7 +764,8 @@ static void jitCompile(struct M32xCpu* c, u32 start, struct JitBlock* b) {
 	a64_mov_x_imm(e, 10, (uintptr_t) &jitClocks);
 	a64_str_w(e, 0, 10, 0);
 	a64_ldp_x(e, 19, 20, SP, 16);
-	a64_ldp_x_post(e, 29, 30, SP, 32);
+	a64_ldp_x(e, 21, 22, SP, 32);
+	a64_ldp_x_post(e, 29, 30, SP, 48);
 	a64_ret(e);
 	for (unsigned i = 0; i < x.exitCount; i++) {
 		a64_patch(x.exits[i], epilogue);
@@ -749,9 +799,10 @@ static bool fastUnits(struct M32xCpu* c) {
 	}
 	bool ran = false;
 	u32 budget = 0, pending = 0, seen = ~0u;
+	u64 gap = 0;  // to the 68000's clock (pending counted in the thread's units against it: no division)
 	while (true) {
 		u32 touched = S->accesses + c->touches;
-		if (touched != seen || pending >= budget) {
+		if (touched != seen || pending >= budget || pending * c->thread.scalar > gap) {
 			if (pending) {
 				advance(c, pending);
 				pending = 0;
@@ -764,18 +815,20 @@ static bool fastUnits(struct M32xCpu* c) {
 			}
 			// (up to the 68000 or a handover, and short of the timers' interrupts: their counts aren't
 			// looked at without an access that has the clocks counted first)
-			u64 m68k = md.cpuThread.clock > c->thread.clock ? (md.cpuThread.clock - c->thread.clock) / c->thread.scalar : 0;
+			gap = md.cpuThread.clock > c->thread.clock ? md.cpuThread.clock - c->thread.clock : 0;
 			u32 sync = c->cyclesUntilSh2Sync > 1 ? (u32) c->cyclesUntilSh2Sync - 1 : 0;
-			budget = timerBudget(c, m68k < sync ? (u32) m68k : sync, S->frt.tier.ovie | S->frt.tier.ociae | S->frt.tier.ocibe);
+			budget = timerBudget(c, sync, S->frt.tier.ovie | S->frt.tier.ociae | S->frt.tier.ocibe);
 			budget += !budget;
+			gap = gap > c->thread.scalar ? gap : c->thread.scalar;  // (one block at least)
 			seen = touched;
 		}
 		if (jitFlush) {
 			jitReset();
 		}
 		u32 address = S->regs.PC - 4;
-		struct JitBlock* b = &jitTable[c == &m32x.shs][address >> 1 & ((1 << JIT_TABLE_BITS) - 1)];
-		if (b->address != address || b->kind == JIT_EMPTY || (b->bytes && memcmp(b->source, b->copy, b->bytes))) {
+		u32 index = address >> 1 & ((1 << JIT_TABLE_BITS) - 1);
+		struct JitBlock* b = &jitTable[c == &m32x.shs][index];
+		if (b->address != address || b->kind == JIT_EMPTY || (b->bytes && memcmp(b->source, jitCopy[c == &m32x.shs][index], b->bytes))) {
 			jitCompile(c, address, b);
 		}
 		if (b->kind != JIT_NATIVE) {
@@ -784,7 +837,19 @@ static bool fastUnits(struct M32xCpu* c) {
 			}
 			break;
 		}
-		if (b->loop) {
+		if (b->wait && !c->nested) {
+			// Parked over the turns that don't end it, then (or if that can't be) run as it is.
+			u32 r = S->regs.R[b->waitReg];
+			u32 turns = b->wait == 16 ? ~0u : b->wait == 1 ? r - 1 : r;
+			if (pending) {
+				advance(c, pending);
+				pending = 0;
+			}
+			if (turns && turns <= (b->wait == 1 ? ~1u : ~0u) && park(c, b->waitPer, turns, b->wait == 16 ? 16 : b->waitReg)) {
+				ran = true;
+				break;
+			}
+		} else if (b->loop) {
 			if (pending) {
 				advance(c, pending);
 				pending = 0;

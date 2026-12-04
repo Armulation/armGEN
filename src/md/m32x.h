@@ -39,7 +39,7 @@ struct M32xCpu {
 	u64 log[M32X_LOG];       // what its finished events saw
 
 	// Fast: a poll that turns without anything changing (see pollSkip).
-	u32 touches;  // bus accesses a poll can't skip: writes, reads other than the comm registers and SDRAM
+	u32 touches;  // bus accesses a poll can't skip: writes, reads but of comm registers, SDRAM, a still VDP status
 	u32 pollHead, pollLeft, pollTouches;
 	u64 pollClock;
 	struct SH2Registers pollRegs;

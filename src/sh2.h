@@ -64,6 +64,7 @@ struct SH2 {
 		u8 waySelect;
 		u8 lruSelect[64];
 		u8 lruUpdate[4][64];
+		u32 changes;  // tags changed, counted (compiled code that fetches finds its lines still there)
 	} cache;
 #include "sh7604-regs.h"
 	struct SH2* link; // the processor on the other end of the serial line
