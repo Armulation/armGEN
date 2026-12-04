@@ -67,6 +67,7 @@ struct SH2 {
 	} cache;
 #include "sh7604-regs.h"
 	struct SH2* link; // the processor on the other end of the serial line
+	u32 accesses;     // writes and on-chip reads, counted (a wait that turns unchanged has none)
 };
 
 #endif

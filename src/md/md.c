@@ -214,6 +214,9 @@ void mdClocksReduced(u64 reduce) {
 	catchAt = 0;
 	waited = waited >= reduce ? waited - reduce : 0;
 	mdSoundDue = mdSoundDue >= reduce ? mdSoundDue - reduce : 0;
+	if (md.mega32X) {
+		m32xClocksReduced(reduce);
+	}
 }
 
 // The cartridge: ares's Standard board (save RAM or a serial EEPROM, and the Sega mapper's banks), the
@@ -917,10 +920,10 @@ static inline void catchUpFor(u32 address) {
 	}
 }
 
-// Fast: the 32X's SH-2s brought up to the 68000 before it reaches the 32X.
+// Fast: the 32X's SH-2s brought up to the 68000 before it reaches the 32X (its frame buffer or registers).
 static inline void sync32x(u32 address) {
 	if (armgenMode == MODE_FAST && md.mega32X && md.active == MD_ACTIVE_CPU &&
-	    ((address >= 0x800000 && address <= 0x9fffff) || (address >= 0xa15100 && address <= 0xa153ff))) {
+	    ((address >= 0x840000 && address <= 0x87ffff) || (address >= 0xa15100 && address <= 0xa153ff))) {
 		m32xSync();
 	}
 }

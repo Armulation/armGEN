@@ -35,4 +35,6 @@ Each step ends with its part matching ares in `tools/gate.sh` or a test of its o
    System's VDP draws a stretch of a line at a time (each tile row read once). Balanced (the Mode
    option) is started on the Mega Drive: the YM2612, the PSG and the VDP are brought up to the 68000
    only when it reaches them or the VDP's next line event comes; `genrun` with `LOCK=1` compares it
-   with Exact frame by frame, and so far its output is Exact's.
+   with Exact frame by frame, and so far its output is Exact's. The SH-2s' countdown loops and waits
+   on an interrupt go by in whole turns in every mode; in Fast, an SH-2 waiting on the other parts
+   runs on ahead and is put back if anything could end its wait.

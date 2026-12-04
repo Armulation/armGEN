@@ -37,6 +37,21 @@ struct M32xCpu {
 	u32 stage;               // where the event under way stopped (0: not started)
 	struct Thread* waiting;  // the part it stopped to let catch up
 	u64 log[M32X_LOG];       // what its finished events saw
+
+	// Fast: a poll that turns without anything changing (see pollSkip).
+	u32 touches;  // bus accesses a poll can't skip: writes, reads other than the comm registers and SDRAM
+	u32 pollHead, pollLeft, pollTouches;
+	u64 pollClock;
+	struct SH2Registers pollRegs;
+	// Parked: run on ahead in whole turns of a wait, put back to its first turn after anything that could
+	// end it (see park).
+	bool parked;
+	u32 parkPer, parkTurns;
+	u32 parkReg, parkCount;  // the register a countdown counts down by one a turn (16: none), from
+	u64 parkClock;
+	i32 parkSh2Sync;
+	struct FRT parkFrt;
+	struct WDT parkWdt;
 	Yield yield;
 };
 
@@ -106,6 +121,7 @@ extern struct M32x m32x;
 
 void m32xLoad(const u8* vectors, const u8* master, const u8* slave);
 void m32xPower(bool reset);
+void m32xClocksReduced(u64 reduce);
 void m32xSync(void);  // the 68000 lets the 32X catch up
 void m32xVblank(bool line);
 void m32xHblank(bool line);

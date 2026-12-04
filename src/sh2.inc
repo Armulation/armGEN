@@ -299,6 +299,7 @@ static inline __attribute__((always_inline)) u32 shRead(struct SH2* S, unsigned 
 		}
 		break;
 	case SH2_AREA_IO:
+		S->accesses++;
 		if (size == SH2_BYTE) {
 			return (u32) SH2_OBSERVE(S, shInternalReadByte(S, address, 0));
 		}
@@ -326,6 +327,7 @@ static inline void shInternalWrite(struct SH2* S, unsigned size, u32 address, u3
 }
 
 static inline __attribute__((always_inline)) void shWrite(struct SH2* S, unsigned size, unsigned from, u32 address, u32 data) {
+	S->accesses++;
 	switch (address >> 29) {
 	case SH2_AREA_CACHED:
 		if (from == SH2_FROM_CPU) {
