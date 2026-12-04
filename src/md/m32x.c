@@ -275,7 +275,7 @@ static int stepTry(struct M32xCpu* c, u32 clocks) {
 		advance(c, clocks);
 		c->stage = 2;
 		if (c->cyclesUntilSh2Sync <= 0) {
-			c->cyclesUntilSh2Sync = 10;
+			c->cyclesUntilSh2Sync = armgenMode == MODE_FAST ? 64 : 10;  // (Fast: coarser, as in md.c)
 			c->stage = 1;
 		}
 	}
@@ -297,7 +297,7 @@ static int stepTry(struct M32xCpu* c, u32 clocks) {
 	if (c->stage == 2) {
 		c->stage = 4;
 		if (c->cyclesUntilM68kSync <= 0) {
-			c->cyclesUntilM68kSync = 50;
+			c->cyclesUntilM68kSync = armgenMode == MODE_FAST ? 256 : 50;
 			c->stage = 3;
 		}
 	}
@@ -320,8 +320,8 @@ static inline void step(struct M32xCpu* c, u32 clocks) {
 		c->at++;
 		return;
 	}
-	// no handover can come of it
-	if (c->stage == 0 && c->cyclesUntilSh2Sync > (i32) clocks && c->cyclesUntilM68kSync > (i32) clocks) {
+	// no handover can come of it (Fast hands over only between units: see run)
+	if ((c->stage == 0 && c->cyclesUntilSh2Sync > (i32) clocks && c->cyclesUntilM68kSync > (i32) clocks) || (armgenMode == MODE_FAST && c->stage == 0)) {
 		advance(c, clocks);
 	} else {
 		stepNow(c, clocks);
@@ -943,6 +943,8 @@ static int leanRun(struct M32xCpu* c) {
 		}
 		if (c->cyclesUntilSh2Sync > 1 && c->cyclesUntilM68kSync > 1) {
 			advance(c, 1);
+		} else if (armgenMode == MODE_FAST) {
+			return STEP_DONE;  // the handover, between units (run)
 		} else {
 			// A handover may come of the clock: the unit as run would leave it, with what it looked at.
 			c->start = S->regs;
@@ -965,6 +967,27 @@ static int leanRun(struct M32xCpu* c) {
 			c->running = false;
 		}
 		leanFinish(S, (unsigned) way, opcode);
+	}
+}
+
+// Fast: the handovers stepTry would have made in the unit's clocks, made after it, where nothing is left
+// to run again.
+static void fastHandover(struct M32xCpu* c) {
+	if (c->cyclesUntilSh2Sync <= 0) {
+		c->cyclesUntilSh2Sync = 64;
+		struct M32xCpu* other = c == &m32x.shm ? &m32x.shs : &m32x.shm;
+		if (other->thread.clock < c->thread.clock) {
+			c->waiting = &other->thread;
+			c->handedOver = true;
+			YIELD_JUMP(c->yield);
+		}
+	}
+	if (c->cyclesUntilM68kSync <= 0) {
+		c->cyclesUntilM68kSync = 256;
+		if (md.cpuThread.clock < c->thread.clock) {
+			c->waiting = &md.cpuThread;
+			YIELD_JUMP(c->yield);
+		}
 	}
 }
 
@@ -1003,6 +1026,9 @@ static NOINLINE void run(struct M32xCpu* c) {
 		c->at = 0;
 		unit(c);
 		c->running = false;
+		if (armgenMode == MODE_FAST) {
+			fastHandover(c);
+		}
 	}
 }
 

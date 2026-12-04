@@ -157,7 +157,8 @@ static void catchUp(void) {
 		mdVdpRun();
 	}
 	if (md.cpu.cyclesUntilFullSync <= 0) {
-		md.cpu.cyclesUntilFullSync = md.cpu.minCyclesBetweenSyncs;
+		// (Fast syncs the 32X's SH-2s more coarsely, and before the 68000 reaches the 32X: mdBusRead.)
+		md.cpu.cyclesUntilFullSync = armgenMode == MODE_FAST && md.mega32X ? 128 : md.cpu.minCyclesBetweenSyncs;
 		for (int n = 0; n < 2; ++n) {
 			if ((md.ports[n].device == MD_PAD_FIGHTING || md.ports[n].device == MD_PAD_MOUSE) && md.padThread[n].clock < md.cpuThread.clock) {
 				padRun(n);
@@ -916,8 +917,17 @@ static inline void catchUpFor(u32 address) {
 	}
 }
 
+// Fast: the 32X's SH-2s brought up to the 68000 before it reaches the 32X.
+static inline void sync32x(u32 address) {
+	if (armgenMode == MODE_FAST && md.mega32X && md.active == MD_ACTIVE_CPU &&
+	    ((address >= 0x800000 && address <= 0x9fffff) || (address >= 0xa15100 && address <= 0xa153ff))) {
+		m32xSync();
+	}
+}
+
 u16 mdBusRead(unsigned upper, unsigned lower, u32 address, u16 data) {
 	catchUpFor(address);
+	sync32x(address);
 	int clocks = mdBusRefreshBegin(address);
 	if (clocks) {
 		mdCpuWait((u32) clocks);
@@ -928,6 +938,7 @@ u16 mdBusRead(unsigned upper, unsigned lower, u32 address, u16 data) {
 
 void mdBusWrite(unsigned upper, unsigned lower, u32 address, u16 data) {
 	catchUpFor(address);
+	sync32x(address);
 	int clocks = mdBusRefreshBegin(address);
 	if (clocks) {
 		mdCpuWait((u32) clocks);
