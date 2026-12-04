@@ -21,9 +21,14 @@ Arqulators app come later, with save files and save states.
 ## Building
 
 ```sh
+git submodule update --init
 cmake -S . -B build
 cmake --build build
 ```
+
+The `arqulators` submodule is Arqulators, the code the Arqulation emulators share: here libchdr for CHD
+discs, the recompilers' code generators, the libretro core's pieces (options, soft patches, the composite
+filter) and `retrorun`, which runs any libretro core headless.
 
 ## Checking against ares
 
@@ -43,4 +48,5 @@ the SH-2, the YM2413 and the YM2612 alone).
 ## Licence
 
 GPL-2.0-or-later (`LICENSE`). The cores are ported from ares, which is under the ISC licence
-(`LICENSES/ISC-ares.txt`).
+(`LICENSES/ISC-ares.txt`). libchdr, in Arqulators' `deps/libchdr`, is BSD-3-Clause
+(`LICENSES/BSD-3-Clause-libchdr.txt`).

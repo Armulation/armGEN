@@ -13,6 +13,7 @@
 #include "sg/sg.h"
 
 #include "composite.h"
+#include "files.h"
 
 #include <math.h>
 #include <stdarg.h>
@@ -43,52 +44,11 @@ static bool megaDrive(void) {
 	return systemKind == SYSTEM_MD || systemKind == SYSTEM_MCD || systemKind == SYSTEM_32X;
 }
 
-// Why a game didn't load, in the log and on screen.
-static void loadError(const char* format, ...) {
-	char text[512];
-	va_list list;
-	va_start(list, format);
-	vsnprintf(text, sizeof(text), format, list);
-	va_end(list);
-	if (logPrintf) {
-		logPrintf(RETRO_LOG_ERROR, "arqGEN: %s\n", text);
-	}
-	struct retro_message message = {text, 360};
-	environment(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
-}
+// Why a game didn't load, in the log and on screen (Arqulators' files.h).
+#define loadError(...) arqLoadError(environment, logPrintf, "arqGEN", __VA_ARGS__)
 
-static u8* readFile(const char* path, size_t* size) {
-	FILE* f = fopen(path, "rb");
-	if (!f) {
-		return NULL;
-	}
-	u8* data = NULL;
-	if (!fseek(f, 0, SEEK_END)) {
-		long length = ftell(f);
-		rewind(f);
-		if (length > 0 && (data = malloc((size_t) length + 1))) {
-			*size = fread(data, 1, (size_t) length, f);
-			data[*size] = 0;  // text files end there
-		}
-	}
-	fclose(f);
-	return data;
-}
-
-// A file in the frontend's system folder.
 static u8* systemFile(const char* name, size_t* size) {
-	const char* directory = NULL;
-	if (!environment(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &directory) || !directory) {
-		return NULL;
-	}
-	char path[4096];
-	snprintf(path, sizeof(path), "%s/%s", directory, name);
-	return readFile(path, size);
-}
-
-static bool hasExtension(const char* path, const char* extension) {
-	size_t length = strlen(path), wanted = strlen(extension);
-	return length > wanted && path[length - wanted - 1] == '.' && !strcasecmp(path + length - wanted, extension);
+	return arqSystemFile(environment, name, size);
 }
 
 // The game's path with another extension, if that file is there.
@@ -1454,12 +1414,12 @@ static bool discEjected;
 
 static void readPlaylist(void) {
 	discCount = 0;
-	if (!hasExtension(gamePath, "m3u")) {
+	if (!arqHasExtension(gamePath, "m3u")) {
 		snprintf(discPaths[discCount++], sizeof(discPaths[0]), "%s", gamePath);
 		return;
 	}
 	size_t size = 0;
-	char* text = (char*) readFile(gamePath, &size);
+	char* text = (char*) arqReadFile(gamePath, &size);
 	const char* slash = strrchr(gamePath, '/');
 	int folder = slash ? (int) (slash - gamePath + 1) : 0;
 	for (char* line = text ? strtok(text, "\r\n") : NULL; line && discCount < DISCS_MOST; line = strtok(NULL, "\r\n")) {
@@ -1726,7 +1686,7 @@ static bool loadMd(void) {
 	md.megasdSample = mdplusStereo;
 	const char* name = strrchr(gamePath, '/') ? strrchr(gamePath, '/') + 1 : gamePath;
 
-	if (hasExtension(gamePath, "cue") || hasExtension(gamePath, "chd") || hasExtension(gamePath, "iso") || hasExtension(gamePath, "m3u")) {
+	if (arqHasExtension(gamePath, "cue") || arqHasExtension(gamePath, "chd") || arqHasExtension(gamePath, "iso") || arqHasExtension(gamePath, "m3u")) {
 		systemKind = SYSTEM_MCD;
 		readPlaylist();
 		disc = discOpen(discPaths[discIndex]);
@@ -1750,7 +1710,7 @@ static bool loadMd(void) {
 		free(bios);
 		return ok;
 	}
-	if (hasExtension(gamePath, "32x")) {
+	if (arqHasExtension(gamePath, "32x")) {
 		systemKind = SYSTEM_32X;
 		size_t vectorsSize = 0, masterSize = 0, slaveSize = 0;
 		u8* vectors = systemFile("32X_G_BIOS.BIN", &vectorsSize);
@@ -1775,7 +1735,7 @@ static bool loadMd(void) {
 	if (cue || sibling(gamePath, "chd", path, sizeof(path))) {
 		bool megasd = false;
 		size_t cueSize = 0;
-		char* text = cue ? (char*) readFile(path, &cueSize) : NULL;
+		char* text = cue ? (char*) arqReadFile(path, &cueSize) : NULL;
 		for (size_t n = 0; text && n + 8 <= cueSize; ++n) {
 			if (!strncasecmp(text + n, "REM LOOP", 8) || (n + 10 <= cueSize && !strncasecmp(text + n, "REM NOLOOP", 10))) {
 				megasd = true;
@@ -1830,10 +1790,10 @@ static bool loadMd(void) {
 }
 
 static bool loadMs(void) {
-	bool gg = hasExtension(gamePath, "gg");
+	bool gg = arqHasExtension(gamePath, "gg");
 	systemKind = gg ? SYSTEM_GG : SYSTEM_MS;
 	struct MsGame identity;
-	msIdentify(game, gameSize, gg, hasExtension(gamePath, "sms"), &identity);
+	msIdentify(game, gameSize, gg, arqHasExtension(gamePath, "sms"), &identity);
 	int region = msRegion(identity.regions);
 	if (optionIs(environment, "arq_gen_region", "NTSC-U")) {
 		region = MS_NTSC_U;
@@ -1868,7 +1828,7 @@ static bool loadMs(void) {
 }
 
 static bool loadSg(void) {
-	systemKind = hasExtension(gamePath, "sc") ? SYSTEM_SC : SYSTEM_SG;
+	systemKind = arqHasExtension(gamePath, "sc") ? SYSTEM_SC : SYSTEM_SG;
 	sgSetModel(systemKind == SYSTEM_SC ? SG_SC3000 : SG_SG1000);
 	sg.psgSample = psgMono;
 	return sgLoad(game, gameSize, optionIs(environment, "arq_gen_region", "PAL") ? SG_PAL : SG_NTSC);
@@ -1956,7 +1916,7 @@ bool retro_load_game(const struct retro_game_info* info) {
 	snprintf(gamePath, sizeof(gamePath), "%s", info->path);
 	// a folder named like its playlist, with the playlist inside it
 	struct stat folder;
-	if (hasExtension(gamePath, "m3u") && !stat(gamePath, &folder) && S_ISDIR(folder.st_mode)) {
+	if (arqHasExtension(gamePath, "m3u") && !stat(gamePath, &folder) && S_ISDIR(folder.st_mode)) {
 		const char* slash = strrchr(info->path, '/');
 		snprintf(gamePath, sizeof(gamePath), "%s/%s", info->path, slash ? slash + 1 : info->path);
 	}
@@ -1964,9 +1924,9 @@ bool retro_load_game(const struct retro_game_info* info) {
 	if (!environment(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format)) {
 		return false;
 	}
-	bool cd = hasExtension(gamePath, "cue") || hasExtension(gamePath, "chd") || hasExtension(gamePath, "iso") || hasExtension(gamePath, "m3u");
+	bool cd = arqHasExtension(gamePath, "cue") || arqHasExtension(gamePath, "chd") || arqHasExtension(gamePath, "iso") || arqHasExtension(gamePath, "m3u");
 	if (!cd) {
-		game = readFile(gamePath, &gameSize);
+		game = arqReadFile(gamePath, &gameSize);
 		if (!game) {
 			loadError("Can't read the game.");
 			return false;
@@ -1979,9 +1939,9 @@ bool retro_load_game(const struct retro_game_info* info) {
 		game = data;
 	}
 	bool ok;
-	if (hasExtension(gamePath, "sms") || hasExtension(gamePath, "gg")) {
+	if (arqHasExtension(gamePath, "sms") || arqHasExtension(gamePath, "gg")) {
 		ok = loadMs();
-	} else if (hasExtension(gamePath, "sg") || hasExtension(gamePath, "sc")) {
+	} else if (arqHasExtension(gamePath, "sg") || arqHasExtension(gamePath, "sc")) {
 		ok = loadSg();
 	} else {
 		ok = loadMd();

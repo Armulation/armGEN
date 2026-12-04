@@ -17,9 +17,9 @@
 #if defined(__x86_64__)
 // x0-x30 (-1: a slot): x0-x2 for calls of C, x9-x12 scratch, x19 the SH-2.
 #define A64X64_MAP { RDI, RSI, RDX, -1, -1, -1, -1, -1, -1, RAX, RCX, R8, R9, -1, -1, -1, -1, -1, -1, RBX, -1, -1, R12, -1, RBP, R13, -1, -1, R14, R15, -1 }
-#include "../jit/x64a64.h"
+#include "x64a64.h"
 #else
-#include "../jit/a64emit.h"
+#include "a64emit.h"
 #endif
 
 enum { JIT_MAX = 32, JIT_TABLE_BITS = 14, JIT_CODE = 16 << 20 };

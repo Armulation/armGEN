@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  * Ported from ares (ISC); see LICENSES/ISC-ares.txt. */
 #include "md.h"
+#include "crc32.h"
 
 #include "m32x.h"
 #include "mcd.h"
@@ -1850,17 +1851,6 @@ bool mdLoad32x(const u8* rom, size_t size, const char* name, const u8* vectors, 
 	return loaded;
 }
 
-static u32 crc32(const u8* data, size_t size) {
-	u32 crc = ~0u;
-	while (size--) {
-		crc ^= *data++;
-		for (int bit = 0; bit < 8; ++bit) {
-			crc = crc >> 1 ^ (crc & 1 ? 0xedb88320 : 0);
-		}
-	}
-	return ~crc;
-}
-
 bool mdLoadCd(const u8* bios, size_t size, struct Disc* disc, int region) {
 	void (*psgSample)(double) = md.psgSample;
 	void (*opn2Sample)(double, double) = md.opn2Sample;
@@ -1886,9 +1876,9 @@ bool mdLoadCd(const u8* bios, size_t size, struct Disc* disc, int region) {
 		}
 		const u8* data = sector + 16;
 		if (!memcmp(data, "SEGA", 4) && (!memcmp(data + 4, "DISCSYSTEM  ", 12) || !memcmp(data + 4, "BOOTDISC    ", 12))) {
-			if (crc32(data + 0x200, 340) == 0x4571f623) {
+			if (arqCrc32(data + 0x200, 340) == 0x4571f623) {
 				region = MD_NTSC_J;
-			} else if (crc32(data + 0x200, 1390) == 0x6ffb4732) {
+			} else if (arqCrc32(data + 0x200, 1390) == 0x6ffb4732) {
 				region = MD_PAL;
 			}
 		}
