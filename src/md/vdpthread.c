@@ -126,7 +126,10 @@ void mdLineSubmit(struct MdLine* l) {
 		return;
 	}
 	push((u64) CMD_LINE << 56 | (linesGiven++ & (POOL - 1)));
-	publish();
+	// (Given sixteen lines at a time, so the thread isn't woken for each; a fence gives the rest.)
+	if (!(linesGiven & 15)) {
+		publish();
+	}
 }
 
 void mdRenderVram(u32 address, u16 data) {

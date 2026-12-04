@@ -175,7 +175,7 @@ static void catchUp(void) {
 	}
 	// Balanced: nothing else is seen by the 68000 before the VDP's next line event but through the bus, and
 // the Z80 (cpuWait).
-	catchAt = armgenMode != MODE_EXACT && !md.mega32X && !md.megaCD && md.cart.board != MD_BOARD_SVP ? md.vdpHorizon : 0;
+	catchAt = armgenMode != MODE_EXACT && !md.mega32X && (!md.megaCD || armgenMode == MODE_FAST) && md.cart.board != MD_BOARD_SVP ? md.vdpHorizon : 0;
 }
 
 // The 68000's clock moved on, and the parts behind it catch up.

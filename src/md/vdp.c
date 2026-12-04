@@ -1455,7 +1455,7 @@ static void frame(void) {
 // Z80's interrupt at hcounter 0, the horizontal interrupt's count): each slot before that is 16 clocks
 // or more, the one under way included.
 static u64 quietUntil(void) {
-	if (!md.vdpLazy || v.command.pending || v.dma.active || !fifoEmpty() || !slotFull(&v.prefetch.slot) || md.bus.acquired
+	if (!(md.vdpLazy || (armgenMode == MODE_FAST && md.megaCD && !md.mega32X)) || v.command.pending || v.dma.active || !fifoEmpty() || !slotFull(&v.prefetch.slot) || md.bus.acquired
 	    || vcounter() == v.state.bottomline || v.irq.delay) {
 		return 0;
 	}
@@ -1905,8 +1905,13 @@ static bool line(void) {
 	// Fast draws the line's layers and sprites at once (fastLine), so its slots only time the VDP: SKIP is
 	// a fetch it leaves out, FETCH one it leaves out while the display is on (off, it gives its slot to
 	// the FIFO).
-	bool const fast = armgenMode == MODE_FAST && !v.dac.test.disableLayers && !v.dac.test.forceLayer && !v.sprite.test.disablePhase1 &&
-	                  !v.sprite.test.disablePhase2 && !v.sprite.test.disablePhase3;
+	// (The form a line starts in is kept to its end, so a change of mode or a state loaded takes effect at
+	// the next.)
+	if (v.pc == 0) {
+		v.fastLine = armgenMode == MODE_FAST && !v.dac.test.disableLayers && !v.dac.test.forceLayer && !v.sprite.test.disablePhase1 &&
+		             !v.sprite.test.disablePhase2 && !v.sprite.test.disablePhase3;
+	}
+	bool const fast = v.fastLine;
 #define SKIP(call) \
 	if (!fast) { \
 		call; \

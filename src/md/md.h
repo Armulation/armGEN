@@ -93,6 +93,7 @@ struct MdVdp {
 	u32 pc;
 	i32 block, cycle;
 	bool den, top;
+	bool fastLine;  // the line under way was started in Fast, which drew it at once (vdp.c's fastLine)
 
 	struct {
 		struct Sn76489 chip;
