@@ -1271,9 +1271,7 @@ static inline void htick(bool wide) {
 
 // A slot is two pixels: DMA, then its clocks (after which the 68000 may have to run), then the rest.
 
-static inline void tickBegin(bool wide) {
-	// DMA comes first: the FIFO and the prefetch have the RAM before it.
-	dmaRun();
+static inline void slotClocks(bool wide) {
 	// The external clock mixes two rates over the sync: 15 dots at MCLK/5 then 2 at MCLK/4.
 	static const u8 EDCLK[17] = {5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 4, 4};
 	u32 clocks;
@@ -1288,6 +1286,61 @@ static inline void tickBegin(bool wide) {
 		clocks = wide ? 16 : 20;
 	}
 	md.vdpThread.clock += md.vdpThread.scalar * clocks;
+}
+
+static inline void tickBegin(bool wide) {
+	// DMA comes first: the FIFO and the prefetch have the RAM before it.
+	dmaRun();
+	slotClocks(wide);
+}
+
+// Whether the slots go by with nothing under way (no DMA, an empty FIFO, no CRAM dot): then a slot is only its clocks, the counter and the line's events. Found at the end of each slot
+// that isn't, and forgotten whenever anything outside reaches the VDP (mdVdpSync). Not in a state.
+static bool settled;
+
+// How many of the slots after this quiet one can go by with only their clocks and the counter: none that
+// ticks a line event, none in the sync's external clock, none past where the run stops, and none while
+// an interrupt is delayed or a light gun is plugged in. Not in a state: none are left when the VDP stops.
+static u32 plain;
+
+static inline u32 plainSlots(bool wide) {
+	if (v.irq.delay || mdGun(md.ports[0].device) || mdGun(md.ports[1].device) || md.vdpUntil < md.vdpThread.clock) {
+		return 0;
+	}
+	// (A delay that has just run out raises its interrupt at the next slot.)
+	u32 raised = md.cpu.state.interruptPending;
+	if ((raised >> MD_IRQ_EXTERNAL & 1) != (v.irq.external.enable && v.irq.external.pending)
+	    || (raised >> MD_IRQ_HBLANK & 1) != (v.irq.hblank.enable && v.irq.hblank.pending)
+	    || (raised >> MD_IRQ_VBLANK & 1) != (v.irq.vblank.enable && v.irq.vblank.pending)) {
+		return 0;
+	}
+	// The events htick finds once the counter has moved on to them (after 0xff comes 0x100, the next 0).
+	static const u16 events[2][5] = {{0x05, 0x85, 0x93, 0x94, 0x100}, {0x05, 0xa5, 0xb3, 0xb6, 0x100}};
+	u32 h = hcounter(), next = 0x100;
+	for (int n = 0; n < 5; ++n) {
+		if (events[wide][n] > h) {
+			next = events[wide][n];
+			break;
+		}
+	}
+	u32 count = next - h - 1;
+	if (v.latch.clockSelect) {
+		u32 from = wide ? 0xe6 : 0xec, to = wide ? 0xf6 : 0xfc;
+		if (h <= to) {
+			count = h >= from ? 0 : count < from - h ? count : from - h;
+		}
+	}
+	u64 step = md.vdpThread.scalar * (wide ? 16 : 20);
+	u64 room = md.vdpUntil - md.vdpThread.clock;
+	return room < step * count ? (u32) (room / step) : count;
+}
+
+static inline void quietEnd(bool wide, bool refresh) {
+	htick(wide);
+	v.latch.displayEnable = v.io.displayEnable;
+	v.vram.refreshing = refresh;
+	v.state.rambusy = 1;
+	plain = plainSlots(wide);
 }
 
 static inline void tickEnd(bool wide, bool refresh) {
@@ -1329,6 +1382,7 @@ static inline void tickEnd(bool wide, bool refresh) {
 	}
 
 	v.state.rambusy = 1;
+	settled = !v.command.pending && !v.dma.active && !v.cram.bus.active && fifoEmpty();
 }
 
 static void frame(void) {
@@ -1363,6 +1417,7 @@ static void frame(void) {
 	}
 	md.vdpDue -= reduce;
 	md.vdpUntil -= reduce;
+	mdClocksReduced(reduce);
 	md.drawnFirst = ~0u, md.drawnLast = 0;
 }
 
@@ -1398,8 +1453,19 @@ static u64 quietUntil(void) {
 
 // One slot: this line is one per source line, since where it stops is named by the line number.
 #define TICK(refresh) \
+	if (plain) { \
+		plain--; \
+		md.vdpThread.clock += md.vdpThread.scalar * (wide ? 16 : 20); \
+		v.state.hcounter++; \
+		v.vram.refreshing = (refresh); \
+		v.state.rambusy = 1; \
+	} else \
 	do { \
-		tickBegin(wide); \
+		if (settled) { \
+			slotClocks(wide); \
+		} else { \
+			tickBegin(wide); \
+		} \
 		v.pc = __LINE__; \
 		if (md.vdpUntil < md.vdpThread.clock) { \
 			md.vdpHorizon = quietUntil(); \
@@ -1407,7 +1473,11 @@ static u64 quietUntil(void) {
 		} \
 		/* fall through */ \
 	case __LINE__: \
-		tickEnd(wide, (refresh)); \
+		if (settled) { \
+			quietEnd(wide, (refresh)); \
+		} else { \
+			tickEnd(wide, (refresh)); \
+		} \
 	} while (0)
 
 // A line, or the rest of one. True if it stopped for the 68000 (false: the line ended).
@@ -1415,6 +1485,7 @@ static bool line(void) {
 	bool wide = v.latch.displayWidth;
 	switch (v.pc) {
 	case 0:
+		plain = 0;
 		v.latch.displayWidth = v.io.displayWidth;
 		v.latch.clockSelect = v.io.clockSelect;
 		v.state.edclkPos = 0;
@@ -1594,6 +1665,8 @@ void mdVdpSync(void) {
 		mdVdpRun();
 	}
 	md.vdpHorizon = 0;
+	mdCatchNow();
+	settled = false;
 }
 
 // The ports.
@@ -1851,6 +1924,9 @@ void mdVdpWrite(unsigned upper, unsigned lower, u32 address, u16 data) {
 	case 0x14:
 		// A byte written to an even address doesn't reach the PSG.
 		if (lower) {
+			if (armgenMode != MODE_EXACT && md.active == MD_ACTIVE_APU && md.psgThread.clock < mdSoundDue) {
+				mdPsgRunTo(mdSoundDue);  // Balanced: the PSG is behind the Z80 that writes to it
+			}
 			sn76489Write(&v.psg.chip, (u8) data);
 		}
 		return;
@@ -1873,7 +1949,7 @@ void mdVdpWrite(unsigned upper, unsigned lower, u32 address, u16 data) {
 
 // The PSG.
 
-void mdPsgRun(void) {
+void mdPsgRunTo(u64 until) {
 	do {
 		u8 channels[4];
 		sn76489Clock(&v.psg.chip, channels);
@@ -1889,10 +1965,17 @@ void mdPsgRun(void) {
 			md.psgSample(output / 4.0 * 0.625);
 		}
 		md.psgThread.clock += md.psgThread.scalar * 16;
-	} while (!(md.cpuThread.clock < md.psgThread.clock));
+	} while (!(until < md.psgThread.clock));
+}
+
+void mdVdpUnsettle(void) {
+	settled = false;
+	plain = 0;
 }
 
 void mdVdpPower(bool reset) {
+	settled = false;
+	plain = 0;
 	threadFrequency(&md.vdpThread, md.frequency);
 	v.pc = 0;
 

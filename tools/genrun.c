@@ -10,7 +10,8 @@
 // RAWFRAME (one frame's canvas), REGION (NTSC-U, NTSC-J or PAL instead of the game's first choice),
 // PPMOUT (the last frame as a picture), NOHASH=1 (no hashes made, for timing), PAD (what is in the
 // controller ports: see below), BIOSROM (a Master System's or Game Gear's BIOS), SAVEIN and SAVEOUT
-// (see saveIn), TAPE and TYPE (the SC-3000's: see sg1000)
+// (see saveIn), TAPE and TYPE (the SC-3000's: see sg1000), MODE (exact, balanced or fast), LOCK=1 with
+// LOCKLOG, LOCKROWS and WRITELOG (see lockFrame)
 #include "../src/md/m32x.h"
 #include "../src/md/mcd.h"
 #include "../src/md/md.h"
@@ -105,8 +106,31 @@ static uint64_t fnv(uint64_t hash, const void* data, size_t size) {
 
 static bool muted;  // AUDIOFROM: no sound written before that frame
 
+// LOCK=1: each frame run in Exact, then again in MODE from the same state, and what came out compared
+// (the picture, each sound chip's samples, the work RAM); the run goes on from Exact's. LOCKLOG=file: a
+// line for each frame that differs. LOCKROWS=frame: that frame's differences in detail, on stderr, and
+// with WRITELOG=file each side's sound chip writes in it.
+static int lockSide = -1;  // the run the samples are kept for: 0 Exact's, 1 the other's (-1: not locking)
+static int lockChip;       // the chip a sample is from
+struct LockSound {
+	int16_t* data;
+	size_t count, capacity;
+};
+static struct LockSound lockSound[2][8];
+
 static void sample(FILE* out, double value) {
 	int16_t s = (int16_t) lrint(fmax(-32768.0, fmin(32767.0, value * 32768.0)));
+	if (lockSide >= 0) {
+		struct LockSound* l = &lockSound[lockSide][lockChip];
+		if (l->count == l->capacity) {
+			l->capacity = l->capacity ? l->capacity * 2 : 4096;
+			l->data = realloc(l->data, l->capacity * sizeof(int16_t));
+		}
+		l->data[l->count++] = s;
+		if (lockSide == 1) {
+			return;
+		}
+	}
 	audioHash = fnv(audioHash, &s, sizeof(s));
 	if (out && !muted) {
 		fwrite(&s, sizeof(s), 1, out);
@@ -114,6 +138,7 @@ static void sample(FILE* out, double value) {
 }
 
 static void psgSample(double left, double right) {
+	lockChip = 0;
 	sample(psgOut, left);
 	if (stereo) {
 		sample(psgOut, right);
@@ -122,6 +147,7 @@ static void psgSample(double left, double right) {
 }
 
 static void opllSample(double value) {
+	lockChip = 1;
 	sample(opllOut, value);
 	++opllSamples;
 }
@@ -130,14 +156,148 @@ static FILE* opnOut;
 static uint64_t opnSamples;
 
 static void mdPsgSample(double value) {
+	lockChip = 0;
 	sample(psgOut, value);
 	++psgSamples;
 }
 
 static void mdOpn2Sample(double left, double right) {
+	lockChip = 1;
 	sample(opnOut, left);
 	sample(opnOut, right);
 	++opnSamples;
+}
+
+// A system's side of the lockstep.
+struct Lock {
+	size_t (*size)(void);
+	void (*save)(u8* state);
+	bool (*load)(const u8* state, size_t size);
+	void (*run)(void);
+	u32* (*picture)(void);
+	size_t pixels;
+	const void* ram;
+	size_t ramSize;
+};
+static int lockMode = MODE_EXACT;  // MODE: balanced, fast or exact
+static FILE* writeLog;  // WRITELOG=file with LOCKROWS=frame: each side's sound chip writes in that frame
+
+static void logWrite(int chip, u8 address, u8 data) {
+	fprintf(writeLog, "%d chip %d %02x %02x ym %llu psg %llu cpu %llu apu %llu by %d\n", lockSide, chip, address, data,
+	        (unsigned long long) (md.opn2Thread.clock / md.opn2Thread.scalar), (unsigned long long) (md.psgThread.clock / md.psgThread.scalar),
+	        (unsigned long long) (md.cpuThread.clock / md.cpuThread.scalar), (unsigned long long) (md.apuThread.clock / md.apuThread.scalar), md.active);
+}
+static FILE* lockLog;
+static uint64_t lockFrames, lockPictures, lockSounds, lockRams;
+
+static void lockFrame(uint64_t frame, const struct Lock* l) {
+	size_t const size = l->size();
+	u8* const before = malloc(size);
+	l->save(before);
+	for (int side = 0; side < 2; ++side) {
+		for (int chip = 0; chip < 8; ++chip) {
+			lockSound[side][chip].count = 0;
+		}
+	}
+	armgenMode = MODE_EXACT;
+	lockSide = 0;
+	bool const logging = getenv("WRITELOG") && getenv("LOCKROWS") && frame == strtoull(getenv("LOCKROWS"), NULL, 10);
+	if (logging) {
+		writeLog = fopen(getenv("WRITELOG"), "w");
+		soundWrite = logWrite;
+	}
+	l->run();
+	u32* const picture = malloc(l->pixels * sizeof(u32));
+	memcpy(picture, l->picture(), l->pixels * sizeof(u32));
+	u8* const ram = malloc(l->ramSize);
+	memcpy(ram, l->ram, l->ramSize);
+	size_t const afterSize = l->size();
+	u8* const after = malloc(afterSize);
+	l->save(after);
+	l->load(before, size);
+	armgenMode = (u8) lockMode;
+	lockSide = 1;
+	l->run();
+	if (logging) {
+		soundWrite = NULL;
+		fclose(writeLog);
+	}
+	size_t pixels = 0, samples = 0, bytes = 0, chipSamples[8] = {0};
+	const u32* const other = l->picture();
+	for (size_t n = 0; n < l->pixels; ++n) {
+		pixels += picture[n] != other[n];
+	}
+	if (getenv("LOCKROWS") && frame == strtoull(getenv("LOCKROWS"), NULL, 10)) {
+		// LOCKROWS=frame: that frame's differing rows, with the first and last differing dot of each
+		for (size_t row = 0; row < l->pixels / MD_SCREEN_WIDTH; ++row) {
+			int first = -1, last = -1;
+			for (int x = 0; x < MD_SCREEN_WIDTH; ++x) {
+				if (picture[row * MD_SCREEN_WIDTH + x] != other[row * MD_SCREEN_WIDTH + x]) {
+					first = first < 0 ? x : first;
+					last = x;
+				}
+			}
+			if (first >= 0) {
+				fprintf(stderr, "row %zu dots %d-%d\n", row, first, last);
+			}
+		}
+	}
+	for (int chip = 0; chip < 8; ++chip) {
+		const struct LockSound* a = &lockSound[0][chip];
+		const struct LockSound* b = &lockSound[1][chip];
+		size_t const common = a->count < b->count ? a->count : b->count;
+		if (getenv("LOCKROWS") && frame == strtoull(getenv("LOCKROWS"), NULL, 10) && (a->count || b->count)) {
+			fprintf(stderr, "chip %d samples %zu %zu", chip, a->count, b->count);
+			for (size_t n = 0; n < common; ++n) {
+				if (a->data[n] != b->data[n]) {
+					fprintf(stderr, " [%zu: %d %d]", n, a->data[n], b->data[n]);
+				}
+			}
+			fprintf(stderr, "\n");
+		}
+		chipSamples[chip] += (a->count > b->count ? a->count - b->count : b->count - a->count);
+		for (size_t n = 0; n < common; ++n) {
+			chipSamples[chip] += a->data[n] != b->data[n];
+		}
+		samples += chipSamples[chip];
+	}
+	for (size_t n = 0; n < l->ramSize; ++n) {
+		bytes += ram[n] != ((const u8*) l->ram)[n];
+		if (ram[n] != ((const u8*) l->ram)[n] && getenv("LOCKROWS") && frame == strtoull(getenv("LOCKROWS"), NULL, 10)) {
+			fprintf(stderr, "ram %04zx exact %02x other %02x\n", n, ram[n], ((const u8*) l->ram)[n]);
+		}
+	}
+	l->load(after, afterSize);
+	memcpy(l->picture(), picture, l->pixels * sizeof(u32));
+	armgenMode = MODE_EXACT;
+	lockSide = -1;
+	lockFrames++;
+	lockPictures += pixels != 0;
+	lockSounds += samples != 0;
+	lockRams += bytes != 0;
+	if (lockLog && (pixels || samples || bytes)) {
+		fprintf(lockLog, "%llu picture %zu sound %zu ram %zu chips", (unsigned long long) frame, pixels, samples, bytes);
+		for (int chip = 0; chip < 8; ++chip) {
+			fprintf(lockLog, " %zu", chipSamples[chip]);
+		}
+		fprintf(lockLog, "\n");
+	}
+	free(before), free(after), free(picture), free(ram);
+}
+
+static void lockReport(void) {
+	if (lockFrames) {
+		printf(" lock: picture %llu sound %llu ram %llu of %llu", (unsigned long long) lockPictures, (unsigned long long) lockSounds,
+		       (unsigned long long) lockRams, (unsigned long long) lockFrames);
+	}
+}
+
+static size_t mdLockSize(void) {
+	return mdStateSize();
+}
+
+static u32* mdLockPicture(void) {
+	return md.shown;
 }
 
 static const char* const regionNames[] = { "NTSC-J", "NTSC-U", "PAL" };
@@ -154,7 +314,7 @@ static void mdTrace(u32 pc, u32 extra) {
 	pcHash = (pcHash ^ pc) * 1099511628211ull;
 	pcHash = (pcHash ^ extra) * 1099511628211ull;
 	if (pcTracing && pcTrace) {
-		fprintf(pcTrace, "%06x %08x\n", pc, extra);
+		fprintf(pcTrace, "%d %06x %08x %llu\n", lockSide, pc, extra, (unsigned long long) (md.cpuThread.clock / md.cpuThread.scalar));
 	}
 }
 
@@ -166,18 +326,21 @@ static FILE* mdPlusOut;
 static uint64_t mdPlusSamples;
 
 static void mdPlusSample(double left, double right) {
+	lockChip = 4;
 	sample(mdPlusOut, left);
 	sample(mdPlusOut, right);
 	++mdPlusSamples;
 }
 
 static void mcdPcmSample(double left, double right) {
+	lockChip = 2;
 	sample(pcmOut, left);
 	sample(pcmOut, right);
 	++pcmSamples;
 }
 
 static void mcdCddSampleOut(double left, double right) {
+	lockChip = 3;
 	sample(cddaOut, left);
 	sample(cddaOut, right);
 	++cddaSamples;
@@ -208,6 +371,7 @@ static FILE* shTrace;
 static uint64_t shCount, shHash = 14695981039346656037ull;
 
 static void m32xPwmSample(double left, double right) {
+	lockChip = 5;
 	sample(pwmOut, left);
 	sample(pwmOut, right);
 	++pwmSamples;
@@ -412,7 +576,12 @@ static int megaDrive(const char* path, uint64_t count, bool cd, bool m32) {
 			}
 		}
 		pcTracing = (pcTrace || subTrace) && getenv("PCFRAME") && frame + 1 == strtoull(getenv("PCFRAME"), NULL, 10);
-		mdRunFrame();
+		if (getenv("LOCK")) {
+			struct Lock const l = {mdLockSize, mdStateSave, mdStateLoad, mdRunFrame, mdLockPicture, pixels, md.cpu.ram, sizeof(md.cpu.ram)};
+			lockFrame(frame + 1, &l);
+		} else {
+			mdRunFrame();
+		}
 		if (pcLog) {
 			fprintf(pcLog, "%llu %llu %016llx\n", (unsigned long long) (frame + 1), (unsigned long long) pcCount, (unsigned long long) pcHash);
 		}
@@ -464,11 +633,13 @@ static int megaDrive(const char* path, uint64_t count, bool cd, bool m32) {
 	if (mdPlusSamples) {
 		printf(" MD+=%llu", (unsigned long long) mdPlusSamples);
 	}
+	lockReport();
 	printf("\n");
 	return 0;
 }
 
 static void sgPsgSample(double value) {
+	lockChip = 0;
 	sample(psgOut, value);
 	++psgSamples;
 }
@@ -617,6 +788,11 @@ int main(int argc, char** argv) {
 		return 2;
 	}
 	noHash = getenv("NOHASH");
+	if (getenv("MODE")) {
+		lockMode = !strcmp(getenv("MODE"), "fast") ? MODE_FAST : !strcmp(getenv("MODE"), "balanced") ? MODE_BALANCED : MODE_EXACT;
+		armgenMode = getenv("LOCK") ? MODE_EXACT : (u8) lockMode;
+	}
+	lockLog = getenv("LOCKLOG") ? fopen(getenv("LOCKLOG"), "w") : NULL;
 	if (!strcmp(argv[1], "sg") || !strcmp(argv[1], "sc")) {
 		sgSetModel(!strcmp(argv[1], "sc") ? SG_SC3000 : SG_SG1000);
 		return sg1000(argv[2], strtoull(argv[3], NULL, 10));

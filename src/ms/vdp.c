@@ -512,6 +512,117 @@ static void lineEnd(void) {
 	}
 }
 
+// A byte's bits spread one to a byte, the first (bit 7) in the lowest.
+static const u64 spread[256] = {
+#define S1(b) ((u64) ((b) >> 7 & 1) | (u64) ((b) >> 6 & 1) << 8 | (u64) ((b) >> 5 & 1) << 16 | (u64) ((b) >> 4 & 1) << 24 | \
+               (u64) ((b) >> 3 & 1) << 32 | (u64) ((b) >> 2 & 1) << 40 | (u64) ((b) >> 1 & 1) << 48 | (u64) ((b) & 1) << 56)
+#define S4(b) S1(b), S1(b + 1), S1(b + 2), S1(b + 3)
+#define S16(b) S4(b), S4(b + 4), S4(b + 8), S4(b + 12)
+#define S64(b) S16(b), S16(b + 16), S16(b + 32), S16(b + 48)
+	S64(0), S64(64), S64(128), S64(192)
+#undef S64
+#undef S16
+#undef S4
+#undef S1
+};
+
+// Pixels from..to-1 of a Mode 4 line, the same as backgroundRun, spriteRun and dacRun one at a time: each
+// tile row read once, and the sprites laid out over the span one at a time (nothing they are drawn from
+// changes inside a span).
+static void drawSpan(u32 from, u32 to, u32 vlinesOfMode) {
+	u8 sprites[256];
+	memset(sprites + from, 0, to - from);
+	int hlimit = (8 << V.sprite.io.zoom) - 1;
+	int vlimit = (8 << V.sprite.io.zoom << V.sprite.io.size) - 1;
+	for (int n = 0; n < 8; ++n) {
+		int ox = V.sprite.objects[n].x, oy = V.sprite.objects[n].y;
+		if (oy == 0xd0) {
+			continue;
+		}
+		int first = ox > (int) from ? ox : (int) from, last = ox + hlimit < (int) to - 1 ? ox + hlimit : (int) to - 1;
+		if (first > last) {
+			continue;
+		}
+		u32 y = (u32) (((int) V.y - oy) >> V.sprite.io.zoom);
+		u32 address = ((((u32) V.sprite.objects[n].pattern << 3) + (y & (u32) vlimit)) & 0x7ff) << 2;
+		address |= BIT(V.sprite.io.patternTableAddress, 2) << 13;
+		u8 planes[4] = {readVram(address | 0), readVram(address | 1), readVram(address | 2), readVram(address | 3)};
+		for (int x = first; x <= last; ++x) {
+			unsigned index = (((u32) (x - ox) >> V.sprite.io.zoom) ^ 7) & 7;
+			u8 color = (u8) (BIT(planes[0], index) | BIT(planes[1], index) << 1 | BIT(planes[2], index) << 2 | BIT(planes[3], index) << 3);
+			if (!color) {
+				continue;
+			}
+			if (sprites[x] && V.io.displayEnable) {
+				V.sprite.io.collision = 1;
+				continue;
+			}
+			sprites[x] = color;
+		}
+	}
+	u32 palette[32];
+	for (unsigned index = 0; index < 32; ++index) {
+		palette[index] = dacPalette(index);
+	}
+	u32 const backdrop = palette[16 | (V.dac.io.backdropColor & 15)];
+	// The two rows a pixel's tile can be on: scrolled, and (right of the vertical scroll lock) not.
+	u32 rowBase[2], rowLine[2];
+	for (int scrolled = 0; scrolled < 2; ++scrolled) {
+		u16 voffset = scrolled ? (u16) ((V.y + V.background.latch.vscroll) & 0x1ff) : V.y;
+		if (vlinesOfMode == 192) {
+			voffset %= 224;
+			rowBase[scrolled] = ((u32) (V.background.io.nameTableAddress >> 1) << 11) + ((u32) (voffset >> 3) << 6);
+		} else {
+			voffset %= 256;
+			rowBase[scrolled] = ((u32) (V.background.io.nameTableAddress >> 2) << 12 | 0x0700) + ((u32) (voffset >> 3) << 6);
+		}
+		rowLine[scrolled] = voffset & 7;
+	}
+	u32 const quirk = vlinesOfMode == 192 && V.revision == 1 ? ~(1u << 10) | BIT(V.background.io.nameTableAddress, 0) << 10 : ~0u;
+	bool const hscrolled = !V.background.io.hscrollLock || V.y >= 16;
+	u32 rowAddress = ~0u;
+	u16 pattern = 0;
+	u8 colors[8] = {0};
+	for (u32 x = from; x < to; ++x) {
+		u8 hoffset = (u8) x;
+		V.background.output.color = V.background.output.palette = V.background.output.priority = 0;
+		if (hoffset >= BITS(V.background.latch.hscroll, 0, 2)) {
+			if (hscrolled) {
+				hoffset = (u8) (hoffset - V.background.latch.hscroll);
+			}
+			int scrolled = !V.background.io.vscrollLock || hoffset <= 191;
+			u32 nameTableAddress = ((rowBase[scrolled] + ((u32) (hoffset >> 3) << 1)) & 0x3fff) & quirk;
+			u32 line = rowLine[scrolled];
+			if ((nameTableAddress << 3 | line) != rowAddress) {
+				rowAddress = nameTableAddress << 3 | line;
+				pattern = (u16) (readVram(nameTableAddress | 0) | readVram(nameTableAddress | 1) << 8);
+				u32 row = BIT(pattern, 10) ? line ^ 7 : line;
+				u32 patternAddress = row << 2 | BITS(pattern, 0, 8) << 5;
+				u64 row8 = spread[readVram(patternAddress | 0)] | spread[readVram(patternAddress | 1)] << 1 | spread[readVram(patternAddress | 2)] << 2 |
+				           spread[readVram(patternAddress | 3)] << 3;
+				if (BIT(pattern, 9)) {
+					row8 = __builtin_bswap64(row8);
+				}
+				memcpy(colors, &row8, 8);
+			}
+			u8 color = colors[hoffset & 7];
+			V.background.output.palette = BIT(pattern, 11);
+			V.background.output.priority = color ? BIT(pattern, 12) : 0;
+			V.background.output.color = color;
+		}
+		u32 color = backdrop;
+		if (V.io.displayEnable && (!V.dac.io.leftClip || x >= 8)) {
+			if (V.background.output.priority || !sprites[x]) {
+				color = palette[V.background.output.palette << 4 | V.background.output.color];
+			} else {
+				color = palette[16 | sprites[x]];
+			}
+		}
+		V.dac.output[(x + 13) % MS_SCREEN_WIDTH] = color;
+	}
+	V.sprite.output.color = to > from ? sprites[to - 1] : V.sprite.output.color;
+}
+
 // The VDP until it is ahead of the CPU: 684 clocks a line, a pixel drawn every two of the first 512
 // on a line of the picture.
 void msVdpRun(void) {
@@ -522,21 +633,39 @@ void msVdpRun(void) {
 			}
 			lineStart();
 		}
-		if (V.drawing && V.position < 512 && !(V.position & 1)) {
-			u8 x = (u8) (V.position >> 1);
-			backgroundRun(x, V.y);
-			spriteRun(x, V.y);
-			dacRun(x);
+		// The clocks up to the first past the CPU, or to the line's end: nothing in them changes anything
+		// the pixels are drawn from, nor the interrupts (the counters go with the position).
+		u64 behind = ms.cpuThread.clock >= ms.vdpThread.clock ? ms.cpuThread.clock - ms.vdpThread.clock : 0;
+		u64 clocks = behind / ms.vdpThread.scalar + 1;
+		if (clocks > 684u - V.position) {
+			clocks = 684u - V.position;
 		}
-		if (++V.io.hcounter == 684) {
+		u32 n = (u32) clocks;
+		if (V.drawing && V.position < 512) {
+			u32 from = (V.position + 1) >> 1, to = (V.position + n + 1) >> 1;
+			to = to < 256 ? to : 256;
+			u32 mode = V.io.videoMode;
+			if (from < to && (mode == 0x8 || mode == 0xa || mode == 0xc || mode == 0xf || mode == 0xb || mode == 0xe)) {
+				drawSpan(from, to, mode == 0xb ? 224 : mode == 0xe ? 240 : 192);
+			} else {
+				for (u32 x = from; x < to; ++x) {
+					backgroundRun((u8) x, V.y);
+					spriteRun((u8) x, V.y);
+					dacRun((u8) x);
+				}
+			}
+		}
+		V.io.hcounter += n;
+		if (V.io.hcounter == 684) {
 			V.io.hcounter = 0;
 			if (++V.io.vcounter == lines()) {
 				V.io.vcounter = 0;
 			}
 		}
 		irqPoll();
-		ms.vdpThread.clock += ms.vdpThread.scalar;
-		if (++V.position == 684) {
+		ms.vdpThread.clock += ms.vdpThread.scalar * n;
+		V.position += n;
+		if (V.position == 684) {
 			V.position = 0;
 			V.ended = 1;
 		}

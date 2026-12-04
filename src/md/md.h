@@ -512,7 +512,12 @@ static inline bool mdApuBusOwnerCPU(void) {
 void mdVdpRun(void);
 void mdVdpSync(void);
 void mdVdpPower(bool reset);
-void mdPsgRun(void);
+void mdPsgRunTo(u64 until);
+void mdVdpUnsettle(void);
+void mdOpn2RunTo(u64 until);
+extern u64 mdSoundDue;
+void mdCatchNow(void);
+void mdClocksReduced(u64 reduce);
 u16 mdVdpRead(unsigned upper, unsigned lower, u32 address, u16 data);
 void mdVdpWrite(unsigned upper, unsigned lower, u32 address, u16 data);
 void mdVdpIrqAcknowledge(unsigned level);

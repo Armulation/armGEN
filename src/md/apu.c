@@ -61,6 +61,13 @@ static inline bool observe(bool value, bool* fresh) {
 	return value;
 }
 
+// Balanced: the YM2612 is behind the Z80 that reaches it.
+static inline void opn2Sync(void) {
+	if (armgenMode != MODE_EXACT && md.active == MD_ACTIVE_APU && md.opn2Thread.clock < mdSoundDue) {
+		mdOpn2RunTo(mdSoundDue);
+	}
+}
+
 static void eventStep(u32 clocks) {
 	if (replaying()) {
 		APU.at++;
@@ -175,6 +182,7 @@ static u8 eventRead(u16 address) {
 	} else if (address <= 0x3fff) {
 		data = APU.ram[address & 0x1fff];  // $2000-3fff mirrors $0000-1fff
 	} else if (address <= 0x5fff) {
+		opn2Sync();
 		data = ym2612ReadStatus(&md.opn2.chip);
 	}
 	finish();
@@ -183,6 +191,7 @@ static u8 eventRead(u16 address) {
 }
 
 static void opn2Write(u16 address, u8 data) {
+	opn2Sync();
 	switch (address & 3) {
 	case 0:
 		ym2612WriteAddress(&md.opn2.chip, data);
@@ -255,7 +264,9 @@ static void apuMain(void) {
 	bool fresh;
 	// Stalled until the 68000 lets go of the bus.
 	if (observe(!md.apu.resLine || md.apu.busreqLatch, &fresh)) {
-		eventStep(1);
+		// Nothing frees it before the 68000 runs again: every clock up to the one past the 68000's at once.
+		u64 behind = md.cpuThread.clock >= md.apuThread.clock ? md.cpuThread.clock - md.apuThread.clock : 0;
+		eventStep(fresh ? (u32) (behind / md.apuThread.scalar) + 1 : 1);
 		return;
 	}
 	if (observe(md.apu.nmiLine, &fresh)) {

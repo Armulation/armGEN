@@ -114,6 +114,11 @@ static bool sibling(const char* path, const char* extension, char* out, size_t s
 #define FILTER_STEPS { { "60%", NULL }, { "5%", NULL }, { "10%", NULL }, { "15%", NULL }, { "20%", NULL }, { "25%", NULL }, { "30%", NULL }, { "35%", NULL }, { "40%", NULL }, { "45%", NULL }, { "50%", NULL }, { "55%", NULL }, { "65%", NULL }, { "70%", NULL }, { "75%", NULL }, { "80%", NULL }, { "85%", NULL }, { "90%", NULL }, { "95%", NULL }, { NULL, NULL } }
 
 static struct retro_core_option_v2_definition optionDefinitions[] = {
+	{ "armgen_mode", "Mode", NULL,
+		"Exact runs as ares does, clock for clock. Balanced brings the parts of the console up to date "
+		"only when the CPU can see them, faster; it differs from Exact by a sample of sound here and there. "
+		"Saved states load in either mode.",
+		NULL, "system", { { "Balanced", NULL }, { "Exact", NULL }, { NULL, NULL } }, "Balanced" },
 	{ "armgen_region", "Region", NULL,
 		"The console's region: NTSC-U and NTSC-J at 60 frames a second, PAL at 50. Auto follows the game. "
 		"Changing it restarts the game.",
@@ -265,6 +270,7 @@ static int percent(const char* key) {
 
 static void readOptions(void) {
 	optionsRefresh(environment);
+	armgenMode = optionIs(environment, "armgen_mode", "Exact") ? MODE_EXACT : MODE_BALANCED;
 	psgVolume = percent("armgen_psg_volume") / 100.0;
 	fmVolume = percent("armgen_fm_volume") / 100.0;
 	cdVolume = percent("armgen_cd_volume") / 100.0;

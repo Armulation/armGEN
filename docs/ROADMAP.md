@@ -23,11 +23,16 @@ Each step ends with its part matching ares in `tools/gate.sh` or a test of its o
    address:value codes), soft patches, memory maps for achievements, disc changes, every device in
    the ports, the SC-3000's keyboard, and options for model, region, BIOS, TMSS, borders, the left
    bar, aspect ratio, the Game Gear's wider screen, LCD ghosting, NTSC filters, interlace, chip and
-   per-channel volumes, a low-pass filter and EQ, mono, VGM logging, the light-gun crosshair and the
-   mouse's and paddle's feel. Left: the Armulators app, touch input. Not exact, so for Balanced and
-   Fast: no sprite limit, overclocking, per-tile vertical scroll.
+   per-channel volumes, a low-pass filter and EQ, mono, VGM logging, the light-gun crosshair, the
+   mouse's and paddle's feel, and the CPU's clock (25% to 400%). Left: the Armulators app, touch
+   input. Not exact, so for Balanced and Fast: no sprite limit, per-tile vertical scroll.
 6. **Speed.** Line and span renderers checked against the pixel ones, the sound chips batched,
    recompilers for the SH-2s, and Balanced and Fast modes as in the other Armulators cores.
    Started on Exact: the VDPs are left behind the CPU while nothing could see them, the SH-2s run
    instructions that touch only their registers without the log and hand over to each other in
-   place, and a column's pixels are mixed in one pass.
+   place, a column's pixels are mixed in one pass, the Mega Drive VDP's quiet slots go by with only
+   their clocks, the 68000 reads its RAM and a plain cartridge's ROM straight, and the Master
+   System's VDP draws a stretch of a line at a time (each tile row read once). Balanced (the Mode
+   option) is started on the Mega Drive: the YM2612, the PSG and the VDP are brought up to the 68000
+   only when it reaches them or the VDP's next line event comes; `genrun` with `LOCK=1` compares it
+   with Exact frame by frame, and so far its output is Exact's.

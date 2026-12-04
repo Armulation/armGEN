@@ -35,13 +35,14 @@ void mdSetTmssRom(const u8* rom) {
 	}
 }
 
-// The YM2612: its clocks first, then the sample once the 68000 has caught up with them.
-static void opn2Run(void) {
+// The YM2612 up to a clock (the 68000's, or in Balanced the Z80's when it reaches the chip): its clocks
+// first, then the sample once that clock has caught up with them.
+void mdOpn2RunTo(u64 until) {
 	while (true) {
 		if (!md.opn2.stepped) {
 			md.opn2Thread.clock += md.opn2Thread.scalar * 144;
 			md.opn2.stepped = true;
-			if (md.cpuThread.clock < md.opn2Thread.clock) {
+			if (until < md.opn2Thread.clock) {
 				return;
 			}
 		}
@@ -111,10 +112,16 @@ static void mouseWrite(struct MdPort* port, unsigned n, u8 data) {
 }
 
 static inline void cpuStep(u32 clocks) {
-	clocks += (u32) (md.cpu.state.stolenMcycles / 7);
-	md.cpu.state.stolenMcycles -= md.cpu.state.stolenMcycles / 7 * 7;
+	if (md.cpu.state.stolenMcycles >= 7) {
+		clocks += (u32) (md.cpu.state.stolenMcycles / 7);
+		md.cpu.state.stolenMcycles %= 7;
+	}
+	// (Kept as two stores: GCC would pair them in one 8-byte load and store, which stalls on the 4-byte
+	// stores the bus makes to them.)
+	int external = md.cpu.refresh.external + (int) clocks;
 	md.cpu.refresh.ram += (int) clocks;
-	md.cpu.refresh.external += (int) clocks;
+	__asm__("" : "+r"(external));
+	md.cpu.refresh.external = external;
 	md.cpuThread.clock += md.cpuThread.scalar * clocks;
 	md.cpu.cyclesUntilFullSync -= (int) clocks;
 	if (md.megasd.disc) {
@@ -126,9 +133,11 @@ static inline void cpuStep(u32 clocks) {
 	}
 }
 
-// The 68000's clock moved on, and the parts behind it catch up, in ares's order.
-void mdCpuWait(u32 clocks) {
-	cpuStep(clocks);
+// Balanced: the clock before which the 68000 runs on alone (0: it doesn't). Not in a state.
+static u64 catchAt;
+
+// The parts behind the 68000 catch up with it, in ares's order.
+static void catchUp(void) {
 	if (md.apuThread.clock < md.cpuThread.clock) {
 		mdApuRun();
 	}
@@ -136,7 +145,7 @@ void mdCpuWait(u32 clocks) {
 		mdSvpRun();
 	}
 	if (md.opn2Thread.clock < md.cpuThread.clock) {
-		opn2Run();
+		mdOpn2RunTo(md.cpuThread.clock);
 	}
 	md.vdpDue = md.cpuThread.clock;
 	if (md.vdpThread.clock < md.cpuThread.clock && md.cpuThread.clock > md.vdpHorizon) {
@@ -157,9 +166,48 @@ void mdCpuWait(u32 clocks) {
 			mcdRun();
 		}
 		if (md.psgThread.clock < md.cpuThread.clock) {
-			mdPsgRun();
+			mdPsgRunTo(md.cpuThread.clock);
 		}
 	}
+	// Balanced: nothing else is seen by the 68000 before the VDP's next line event but through the bus, and
+// the Z80 (cpuWait).
+	catchAt = armgenMode != MODE_EXACT && !md.mega32X && !md.megaCD && md.cart.board != MD_BOARD_SVP ? md.vdpHorizon : 0;
+}
+
+// The 68000's clock moved on, and the parts behind it catch up.
+// Balanced: the Z80 still keeps step with the 68000 (its bus cycles take the 68000's), and the sound chips
+// it reaches are brought to where the 68000 was at its wait before, as in Exact.
+u64 mdSoundDue;
+static u64 waited;  // the 68000's clock at its last wait
+
+static inline void cpuWait(u32 clocks) {
+	u64 before = waited;
+	cpuStep(clocks);
+	waited = md.cpuThread.clock;
+	if (md.cpuThread.clock >= catchAt) {
+		mdSoundDue = before;
+		catchUp();
+	} else if (md.apuThread.clock < md.cpuThread.clock) {
+		mdSoundDue = md.vdpDue = before;
+		mdApuRun();
+		md.vdpDue = md.cpuThread.clock;
+	}
+}
+
+void mdCpuWait(u32 clocks) {
+	cpuWait(clocks);
+}
+
+// The VDP has to keep step again (something reached it): so does everything else.
+void mdCatchNow(void) {
+	catchAt = 0;
+}
+
+// Every clock was put back at a frame's end.
+void mdClocksReduced(u64 reduce) {
+	catchAt = 0;
+	waited = waited >= reduce ? waited - reduce : 0;
+	mdSoundDue = mdSoundDue >= reduce ? mdSoundDue - reduce : 0;
 }
 
 // The cartridge: ares's Standard board (save RAM or a serial EEPROM, and the Sega mapper's banks), the
@@ -851,7 +899,20 @@ void mdBusAccessWrite(unsigned upper, unsigned lower, u32 address, u16 data) {
 	}
 }
 
+// Balanced: the rest brought up to the 68000 before it reaches them.
+// As Exact has them: up to the 68000's last wait (its idle cycles since then aren't waits).
+static inline void catchUpFor(u32 address) {
+	if (catchAt && address >= 0xa00000 && address <= 0xdfffff && md.active == MD_ACTIVE_CPU) {
+		u64 now = md.cpuThread.clock;
+		md.cpuThread.clock = mdSoundDue = waited;
+		catchUp();
+		md.cpuThread.clock = now;
+		catchAt = 0;  // and the waits in the access too
+	}
+}
+
 u16 mdBusRead(unsigned upper, unsigned lower, u32 address, u16 data) {
+	catchUpFor(address);
 	int clocks = mdBusRefreshBegin(address);
 	if (clocks) {
 		mdCpuWait((u32) clocks);
@@ -861,6 +922,7 @@ u16 mdBusRead(unsigned upper, unsigned lower, u32 address, u16 data) {
 }
 
 void mdBusWrite(unsigned upper, unsigned lower, u32 address, u16 data) {
+	catchUpFor(address);
 	int clocks = mdBusRefreshBegin(address);
 	if (clocks) {
 		mdCpuWait((u32) clocks);
@@ -871,24 +933,74 @@ void mdBusWrite(unsigned upper, unsigned lower, u32 address, u16 data) {
 
 // The 68000.
 
+// The 68000's own RAM, and a plain cartridge's ROM, are reached straight: the same refresh waits as
+// mdBusRead, without the rest of the bus. A plain cartridge is a standard board alone (no Mega CD, 32X,
+// lock-on cartridge or Action Replay); its save memory, its banks past the ROM and the MD+ overlay
+// still go the long way.
+static bool plainCart;
+
+static inline void ramRefresh(void) {
+	while (md.cpu.refresh.ram >= 132) {
+		md.cpu.refresh.ram -= 132;
+	}
+	if (md.cpu.refresh.ram >= 113) {
+		int left = 132 - md.cpu.refresh.ram;
+		cpuWait((u32) (left < 3 ? left : 3));
+		md.cpu.refresh.ram = 0;
+	}
+}
+
+static inline const u16* plainRom(u32 address) {
+	const struct MdCart* c = &md.cart;
+	if (!plainCart || address > 0x3fffff || !md.cpu.io.romEnable || md.megasd.open || (address >= c->sramAddr && address < c->sramAddr + c->sramSize)) {
+		return NULL;
+	}
+	u32 offset = (u32) c->romBank[address >> 19] << 19 | (address & 0x7ffff);
+	return c->romBank[address >> 19] > 0x3f || offset >= c->romSize * 2 ? NULL : &c->rom[offset >> 1 & c->romMask];
+}
+
 static inline u16 cpuRead(unsigned upper, unsigned lower, u32 address) {
 	while (md.bus.acquired) {
 		mdCpuWait(1);
 	}
+	address &= 0xffffff;
+	if (address >= 0xe00000) {
+		ramRefresh();
+		return md.cpu.ram[address >> 1 & 0x7fff];
+	}
+	const u16* rom = plainRom(address);
+	if (rom) {
+		while (md.cpu.refresh.external >= 128) {
+			md.cpu.refresh.external -= 128;
+		}
+		if (md.cpu.refresh.external >= 121) {
+			int left = 128 - md.cpu.refresh.external;
+			cpuWait((u32) (left < 2 ? left : 2));
+			md.cpu.refresh.external -= 128;
+		}
+		return *rom;
+	}
 	// An open bus leaves the word last prefetched.
-	return mdBusRead(upper, lower, address & 0xffffff, md.cpu.m68k.r.irc);
+	return mdBusRead(upper, lower, address, md.cpu.m68k.r.irc);
 }
 
 static inline void cpuWrite(unsigned upper, unsigned lower, u32 address, u16 data) {
 	while (md.bus.acquired) {
 		mdCpuWait(1);
 	}
-	mdBusWrite(upper, lower, address & 0xffffff, data);
+	address &= 0xffffff;
+	if (address >= 0xe00000) {
+		ramRefresh();
+		u16* word = &md.cpu.ram[address >> 1 & 0x7fff];
+		*word = upper && lower ? data : upper ? (u16) ((*word & 0x00ff) | (data & 0xff00)) : (u16) ((*word & 0xff00) | (data & 0x00ff));
+		return;
+	}
+	mdBusWrite(upper, lower, address, data);
 }
 
 #define m68k md.cpu.m68k
 #define M68K_IDLE(clocks) cpuStep(clocks)
-#define M68K_WAIT(clocks) mdCpuWait(clocks)
+#define M68K_WAIT(clocks) cpuWait(clocks)
 #define M68K_READ(upper, lower, address, data) cpuRead((upper), (lower), (address))
 #define M68K_WRITE(upper, lower, address, data) cpuWrite((upper), (lower), (address), (data))
 // The bus lock doesn't work on a Mega Drive, so TAS doesn't write.
@@ -932,12 +1044,24 @@ void mdRunFrame(void) {
 	while (!md.pending) {
 		cpuMain();
 	}
+	if (catchAt) {
+		// Balanced: the frame's sound made up to the 68000's last wait, as Exact has it.
+		if (md.opn2Thread.clock < waited) {
+			mdOpn2RunTo(waited);
+		}
+		if (md.psgThread.clock < waited) {
+			mdPsgRunTo(waited);
+		}
+	}
 	// The oldest frame not yet returned.
 	md.shown = md.heldAt < md.heldCount ? md.held[md.heldAt++] : md.picture;
 	md.pending--;
 }
 
 void mdPower(bool reset) {
+	catchAt = 0;
+	waited = mdSoundDue = 0;
+	plainCart = !md.megaCD && !md.mega32X && md.cart.board == MD_BOARD_STANDARD && !md.cart.replayRom && !md.cart.upmem;
 	cartPower();
 	if (!reset && md.cart.replayRom) {
 		replayPatch(false);
@@ -1537,6 +1661,8 @@ bool mdStateLoad(const u8* state, size_t size) {
 	    || (rows && (u64) last * MD_SCREEN_WIDTH >= (u64) MD_SCREEN_WIDTH * md.rows)) {
 		return false;
 	}
+	catchAt = 0;
+	mdVdpUnsettle();
 	replayPatch(false);  // the ROM as it was, for the state's own patches
 	struct Md live = md;
 	memcpy(&md, at, sizeof(md));
@@ -1584,6 +1710,7 @@ bool mdStateLoad(const u8* state, size_t size) {
 	if (drawnRows()) {
 		memcpy(md.canvas + (size_t) md.drawnFirst * MD_SCREEN_WIDTH, at, (size_t) drawnRows() * MD_SCREEN_WIDTH * sizeof(u32));
 	}
+	waited = mdSoundDue = md.cpuThread.clock;
 	return true;
 }
 

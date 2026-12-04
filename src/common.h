@@ -52,6 +52,12 @@ typedef jmp_buf Yield;
 enum { SOUND_SN76489, SOUND_GG_STEREO, SOUND_YM2612_0, SOUND_YM2612_1, SOUND_YM2413 };
 extern void (*soundWrite)(int chip, u8 address, u8 data);
 
+// How the machine is run: as ares runs it (Exact); with the parts that only the 68000 or the Z80 can see
+// brought up to date when they look (Balanced); or with the shortcuts a player can't notice (Fast). Not in
+// a state: a state from one loads in the others.
+enum { MODE_EXACT, MODE_BALANCED, MODE_FAST };
+extern u8 armgenMode;
+
 static inline void threadFrequency(struct Thread* t, double frequency) {
 	t->scalar = THREAD_SECOND / (u64) (frequency + 0.5);
 }
