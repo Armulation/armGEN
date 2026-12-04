@@ -19,14 +19,12 @@ set(ARQULATORS_TOOLS ON)
 add_subdirectory(arqulators)
 
 # The emulator: the chips the consoles share, then each console.
-add_library(arq_gen STATIC src/memory.c src/sound.c src/sn76489.c src/m24c.c src/ym2413.c src/ym2612.c src/ms/ms.c src/ms/vdp.c src/ms/cart.c src/md/md.c src/md/vdp.c src/md/vdpthread.c src/md/apu.c src/md/apufast.c src/md/svp.c src/md/megasd.c src/md/mcd.c src/md/mcdcpu.c src/md/m32x.c src/disc.c src/discaudio.c src/sg/sg.c src/sg/vdp.c)
+add_library(arq_gen STATIC src/memory.c src/sound.c src/sn76489.c src/m24c.c src/ym2413.c src/ym2612.c src/ms/ms.c src/ms/vdp.c src/ms/cart.c src/md/md.c src/md/vdp.c src/md/vdpthread.c src/md/apu.c src/md/apufast.c src/md/svp.c src/md/megasd.c src/md/mcd.c src/md/mcdcpu.c src/md/m32x.c src/disc.c src/sg/sg.c src/sg/vdp.c)
 target_include_directories(arq_gen PUBLIC src)
 # CHD discs (Arqulators' libchdr), and the recompilers' code generators.
 target_link_libraries(arq_gen chdr-static arqulators-emit arqulators-common m)
-# Ogg Vorbis, FLAC and MP3 tracks of cue sheets (public domain / MIT decoders, warnings theirs).
-add_library(arq_gen_audio STATIC deps/audio/decoders.c)
-target_compile_options(arq_gen_audio PRIVATE -w)
-target_link_libraries(arq_gen arq_gen_audio)
+# Ogg Vorbis, FLAC and MP3 tracks of cue sheets.
+target_link_libraries(arq_gen arqulators-discaudio)
 target_link_libraries(arq_gen m)
 find_package(Threads REQUIRED)
 target_link_libraries(arq_gen Threads::Threads)
