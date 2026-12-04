@@ -149,7 +149,7 @@ static inline void shDIV0U(struct SH2* S) {
 static inline void shDIV1(struct SH2* S, u32 m, u32 n) {
   bool q = SR.Q;
   SR.Q = R[n] >> 31;
-  u64 r = (u32) (R[n] << 1) | SR.T;
+  u64 r = R[n] = (u32) (R[n] << 1) | SR.T;
   if(q == SR.M) {
     r -= R[m];
   } else {
@@ -270,26 +270,29 @@ static inline void shLDSMPR(struct SH2* S, u32 m) {
 }
 
 static inline void shMACW(struct SH2* S, u32 m, u32 n) {
-  s16 a = readWord(R[n]);
-  R[n] += 2;
   s16 b = readWord(R[m]);
   R[m] += 2;
+  s16 a = readWord(R[n]);
+  R[n] += 2;
   if(!SR.S) {
     MAC = MAC + (s64)a * (s64)b;
   } else {
-    u64 p = (u64)MACL + (s64)a * (s64)b;
+    s64 p = (s64)(s32)MACL + (s64)a * (s64)b;
     if(p != sclamp(32, p)) MACH |= 1;
     MACL = sclamp(32, p);
   }
 }
 
 static inline void shMACL_(struct SH2* S, u32 m, u32 n) {
-  s32 a = readLong(R[n]);
-  R[n] += 4;
   s32 b = readLong(R[m]);
   R[m] += 4;
-  MAC = MAC + (s64)a * (s64)b;
-  if(SR.S) MAC = sclamp(48, MAC);
+  s32 a = readLong(R[n]);
+  R[n] += 4;
+  if(!SR.S) {
+    MAC = MAC + (s64)a * (s64)b;
+  } else {
+    MAC = sclamp(48, ((s64)(MAC << 16) >> 16) + (s64)a * (s64)b);
+  }
 }
 
 static inline void shMOV(struct SH2* S, u32 m, u32 n) {

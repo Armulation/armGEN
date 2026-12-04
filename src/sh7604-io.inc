@@ -766,20 +766,7 @@ static void shInternalWriteByte(struct SH2* S, u32 address, u8 data) {
   case 0xffffff04: IO_BYTE(S->divu.dvdntl, 3, data); return;
   case 0xffffff05: IO_BYTE(S->divu.dvdntl, 2, data); return;
   case 0xffffff06: IO_BYTE(S->divu.dvdntl, 1, data); return;
-  case 0xffffff07: IO_BYTE(S->divu.dvdntl, 0, data); {
-    if(S->divu.dvsr) {
-      i32 dividend  = (i32)S->divu.dvdntl;
-      i32 quotient  = shQuotient(dividend, (i32) S->divu.dvsr);
-      i32 remainder = shRemainder(dividend, (i32) S->divu.dvsr);
-      S->divu.dvdntl = quotient;
-      S->divu.dvdnth = remainder;
-    } else {
-      //division by zero
-      S->divu.dvdntl = +0x7fffffff;
-      S->divu.dvcr.ovf = 1;
-    }
-    return;
-  }
+  case 0xffffff07: IO_BYTE(S->divu.dvdntl, 0, data); shDivide32(S); return;
 
   //DVCR: division control register
   case 0xffffff08: return;
@@ -808,30 +795,7 @@ static void shInternalWriteByte(struct SH2* S, u32 address, u8 data) {
   case 0xffffff14: case 0xffffff1c: IO_BYTE(S->divu.dvdntl, 3, data); return;
   case 0xffffff15: case 0xffffff1d: IO_BYTE(S->divu.dvdntl, 2, data); return;
   case 0xffffff16: case 0xffffff1e: IO_BYTE(S->divu.dvdntl, 1, data); return;
-  case 0xffffff17: case 0xffffff1f: IO_BYTE(S->divu.dvdntl, 0, data); {
-    if(S->divu.dvsr) {
-      i64 dividend  = (i64)S->divu.dvdnth << 32 | (i64)S->divu.dvdntl << 0;
-      i64 quotient  = shQuotient(dividend, (i32) S->divu.dvsr);
-      i32 remainder = shRemainder(dividend, (i32) S->divu.dvsr);
-      S->divu.dvdntl = quotient;
-      S->divu.dvdnth = remainder;
-      if(quotient > +0x7fff7fffLL) {
-        //overflow
-        S->divu.dvdntl = +0x7fffffff;
-        S->divu.dvcr.ovf = 1;
-      }
-      if(quotient < -0x80000000LL) {
-        //underflow
-        S->divu.dvdntl = -0x80000000;
-        S->divu.dvcr.ovf = 1;
-      }
-    } else {
-      //division by zero
-      S->divu.dvdntl = +0x7fffffff;
-      S->divu.dvcr.ovf = 1;
-    }
-    return;
-  }
+  case 0xffffff17: case 0xffffff1f: IO_BYTE(S->divu.dvdntl, 0, data); shDivide64(S); return;
 
   //BARA: break address register A
   case 0xffffff40: IO_BYTE(S->ubc.bara, 3, data); return;

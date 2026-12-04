@@ -46,6 +46,12 @@ source = re.sub(r'\bs(32|64)\b', r'i\1', source)
 source = re.sub(r'dividend +([/%]) \(i32\)S->divu\.dvsr', lambda m: 'sh%s(dividend, (i32) S->divu.dvsr)' % ('Quotient' if m[1] == '/' else 'Remainder'), source)
 source = source.replace('auto SH2::internalReadByte(u32 address, n8 data) -> n8 {', 'static u8 shInternalReadByte(struct SH2* S, u32 address, u8 data) {')
 source = source.replace('auto SH2::internalWriteByte(u32 address, n8 data) -> void {', 'static void shInternalWriteByte(struct SH2* S, u32 address, u8 data) {')
+# The divisions as the SH7604 makes them, overflow included (shDivide32, shDivide64 in sh2.inc): ares's
+# leaves DVDNTH alone on division by zero and misses a 64-bit quotient past 32 bits.
+for case, function in (('case 0xffffff07: ', 'shDivide32'), ('case 0xffffff17: case 0xffffff1f: ', 'shDivide64')):
+	source, count = re.subn(r'(' + re.escape(case) + r'IO_BYTE\(S->divu\.dvdntl, 0, data\); )\{.*?\n    return;\n  \}', lambda m: m[1] + function + '(S); return;', source, flags=re.S)
+	if count != 1:
+		sys.exit('not as expected: the division at ' + case)
 if re.search(r'\.bit\(|\.byte\(|auto |\bn\d+\b|<\d>', source):
 	sys.exit('not understood: ' + re.search(r'.*(?:\.bit\(|\.byte\(|auto |\bn\d+\b|<\d>).*', source)[0])
 open(io, 'w').write(NOTE + source)

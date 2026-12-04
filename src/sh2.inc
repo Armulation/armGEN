@@ -44,12 +44,50 @@ enum { SH2_WAY0 = 0 * 64, SH2_WAY1 = 1 * 64, SH2_WAY2 = 2 * 64, SH2_WAY3 = 3 * 6
 #define IO_SET(data, lo, hi, value) ((data) = (u8) (((data) & ~(((1u << ((hi) - (lo) + 1)) - 1) << (lo))) | ((u32) (value) & ((1u << ((hi) - (lo) + 1)) - 1)) << (lo)))
 #define IO_BYTE(x, n, value) ((x) = (__typeof__(x)) (((x) & ~((u32) 0xff << (n) * 8)) | (u32) (u8) (value) << (n) * 8))
 
-static inline i64 shQuotient(i64 dividend, i32 divisor) {
-	return divisor == -1 ? (i64) (0 - (u64) dividend) : dividend / divisor;
+// The division unit (after Mednafen's, sh2.c: DIVU_S32_S32, DIVU_S64_S32): on an overflow (a divisor of
+// zero, or a quotient that doesn't fit 32 bits) it stops after 6 steps, DVDNTH holding their partial
+// result and DVDNTL the quotient saturated, or the partial result too when OVFIE is set (the manual's
+// "Handling of Overflows").
+static u64 shDividePartial(u64 dividend, u32 divisor) {
+	bool m = divisor >> 31, q = dividend >> 63;
+	for (int n = 0; n < 3; n++) {
+		dividend = !(q ^ m) ? dividend - ((u64) divisor << 32) : dividend + ((u64) divisor << 32);
+		q = dividend >> 63;
+		dividend = dividend << 1 | (u64) (q ^ 1 ^ m);
+	}
+	return dividend;
 }
 
-static inline i64 shRemainder(i64 dividend, i32 divisor) {
-	return divisor == -1 ? 0 : dividend % divisor;
+static void shDivide32(struct SH2* S) {
+	u32 divisor = S->divu.dvsr, dividend = S->divu.dvdntl;
+	if (!divisor) {
+		S->divu.dvcr.ovf = 1;
+		S->divu.dvdnth = (u32) ((i32) dividend >> 29);
+		S->divu.dvdntl = S->divu.dvcr.ovfie ? dividend << 3 | ((u32) ((i32) ~dividend >> 31) & 7) : 0x7fffffffu + ((i32) dividend < 0);
+	} else if (divisor == 0xffffffff && dividend == 0x80000000) {
+		S->divu.dvdnth = 0;
+		S->divu.dvdntl = 0x80000000;
+	} else {
+		S->divu.dvdnth = (u32) ((i32) dividend % (i32) divisor);
+		S->divu.dvdntl = (u32) ((i32) dividend / (i32) divisor);
+	}
+}
+
+static void shDivide64(struct SH2* S) {
+	i32 divisor = (i32) S->divu.dvsr;
+	i64 dividend = (i64) ((u64) S->divu.dvdnth << 32 | S->divu.dvdntl);
+	if (divisor && !((u64) dividend == 1ull << 63 && divisor == -1)) {
+		i64 quotient = dividend / divisor;
+		if ((quotient >= -2147483647 && quotient <= 2147483647) || (quotient == 2147483648 && divisor < 0 && !(dividend % divisor))) {
+			S->divu.dvdnth = (u32) (dividend % divisor);
+			S->divu.dvdntl = (u32) quotient;
+			return;
+		}
+	}
+	S->divu.dvcr.ovf = 1;
+	u64 partial = shDividePartial((u64) dividend, (u32) divisor);
+	S->divu.dvdnth = (u32) (partial >> 32);
+	S->divu.dvdntl = S->divu.dvcr.ovfie ? (u32) partial : 0x7fffffffu + ((i32) ((u32) ((u64) dividend >> 32) ^ (u32) divisor) < 0);
 }
 
 // The serial port: a byte goes straight to the other processor's receiver.
@@ -209,14 +247,16 @@ static void shCacheWrite(struct SH2* S, unsigned size, u32 address, u32 data) {
 static u32 shCacheReadAddress(struct SH2* S, u32 address) {
 	u32 entry = address >> 4 & 63;
 	u32 tag = S->cache.tags[S->cache.waySelect << 6 | entry];
-	return (tag & 0x7ffffu << 10) | (u32) S->cache.lrus[entry] << 4 | !(tag & SH2_INVALID) << 1;
+	// (the manual's 8.4.9: the tag in bits 28-10, the LRU bits in 9-4, V in bit 2; ares shifted none of the tag
+	// and put V in bit 1)
+	return (tag & 0x7ffffu) << 10 | (u32) S->cache.lrus[entry] << 4 | (u32) !(tag & SH2_INVALID) << 2;
 }
 
 static void shCacheWriteAddress(struct SH2* S, u32 address, u32 data) {
 	u32 invalid = (address >> 2 & 1) ^ 1;
 	u32 entry = address >> 4 & 63;
 	u32 tag = address >> 10 & 0x7ffff;
-	S->cache.lrus[entry] = data >> 6 & 63;
+	S->cache.lrus[entry] = data >> 4 & 63;  // (LRU from data bits 9-4; ares took 11-6)
 	S->cache.tags[S->cache.waySelect << 6 | entry] = tag | invalid << 19;
 	S->cache.changes++;
 }
@@ -417,7 +457,7 @@ static void shIllegalSlotInstruction(struct SH2* S) {
 	(void) SH2_BUS_READ_WORD(S, PC - 4);
 	push(srGet());
 	push(PPC - 4);
-	jump(readLong(VBR + 0x06 * 4) + 4);
+	branch(readLong(VBR + 0x06 * 4) + 4);  // (ares jumps, and the next PC then lands 2 past the handler)
 }
 
 static void shIllegalInstruction(struct SH2* S) {
@@ -428,7 +468,7 @@ static void shIllegalInstruction(struct SH2* S) {
 	(void) SH2_BUS_READ_WORD(S, PC - 4);
 	push(srGet());
 	push(PC - 4);
-	jump(readLong(VBR + 0x04 * 4) + 4);
+	branch(readLong(VBR + 0x04 * 4) + 4);
 }
 
 #define op(id, name, ...) \
