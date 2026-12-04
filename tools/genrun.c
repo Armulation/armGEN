@@ -239,7 +239,14 @@ static void lockFrame(uint64_t frame, const struct Lock* l) {
 				}
 			}
 			if (first >= 0) {
-				fprintf(stderr, "row %zu dots %d-%d\n", row, first, last);
+				fprintf(stderr, "row %zu dots %d-%d", row, first, last);
+				for (int x = first, shown = 0; x <= last && shown < 6; x += 4) {
+					if (picture[row * MD_SCREEN_WIDTH + x] != other[row * MD_SCREEN_WIDTH + x]) {
+						fprintf(stderr, " [%d: %x %x]", x, picture[row * MD_SCREEN_WIDTH + x], other[row * MD_SCREEN_WIDTH + x]);
+						shown++;
+					}
+				}
+				fprintf(stderr, "\n");
 			}
 		}
 	}
