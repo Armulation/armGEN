@@ -139,7 +139,11 @@ static u64 catchAt;
 // The parts behind the 68000 catch up with it, in ares's order.
 static void catchUp(void) {
 	if (md.apuThread.clock < md.cpuThread.clock) {
-		mdApuRun();
+		if (armgenMode == MODE_FAST && !md.apu.running && !md.bus.acquired) {
+			mdApuRunFast();
+		} else {
+			mdApuRun();
+		}
 	}
 	if (md.cart.board == MD_BOARD_SVP && md.cartThread.clock < md.cpuThread.clock) {
 		mdSvpRun();

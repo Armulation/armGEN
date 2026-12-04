@@ -515,6 +515,7 @@ void mdVdpPower(bool reset);
 void mdPsgRunTo(u64 until);
 void mdVdpUnsettle(void);
 void mdOpn2RunTo(u64 until);
+void mdApuRunFast(void);
 extern u64 mdSoundDue;
 void mdCatchNow(void);
 void mdClocksReduced(u64 reduce);

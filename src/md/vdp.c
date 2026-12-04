@@ -943,10 +943,16 @@ static inline void dacColumn(bool wide, u32 x) {
 	u32* out = &md.canvas[v.dac.active];
 	for (u32 n = 0; n < 16; ++n) {
 		u32 color = (u32) backdrop[n] << 11 | 1 << 9 | cramColor(index[n]);
+#if defined(VDP_SSE2)
+		_mm_storeu_si128((__m128i*) out, _mm_set1_epi32((int) color));
+#elif defined(VDP_NEON)
+		vst1q_u32(out, vdupq_n_u32(color));
+#else
 		out[0] = color;
 		out[1] = color;
 		out[2] = color;
 		out[3] = color;
+#endif
 		if (wide) {
 			out += 4;
 		} else {
@@ -1401,8 +1407,11 @@ static void frame(void) {
 	md.canvas = md.picture;
 	md.picture = swapped;
 	md.pending++;
-	// ares's screen clears a picture once it has been shown, so a frame is drawn on a blank one.
-	memset(md.canvas, 0, sizeof(u32) * MD_SCREEN_WIDTH * md.rows);
+	// ares's screen clears a picture once it has been shown, so a frame is drawn on a blank one. (Fast
+	// draws over the last picture but one: each row shown is drawn again unless the screen's size changes.)
+	if (armgenMode != MODE_FAST) {
+		memset(md.canvas, 0, sizeof(u32) * MD_SCREEN_WIDTH * md.rows);
+	}
 	// As ares's scheduler does when it leaves for a frame: every clock back by the one furthest behind.
 	u64 reduce = md.cpuThread.clock;
 	for (u32 n = 0; n < md.threadCount; ++n) {
@@ -1451,6 +1460,223 @@ static u64 quietUntil(void) {
 	return slots ? md.vdpThread.clock + md.vdpThread.scalar * 16 * slots : 0;
 }
 
+// A column's sixteen pixels, from what its slots fetched.
+static void columnPixels(bool wide, u32 block) {
+	if (v.dac.pixels < 0) {
+		return;
+	}
+	if (!v.den || v.top) {
+		for (u32 pixel = 0; pixel < 16; ++pixel) {
+			dacPixel(wide, false, block * 16 + pixel);
+		}
+	} else if (!v.io.shadowHighlightEnable && !v.dac.test.disableLayers && !v.dac.test.forceLayer) {
+		dacColumn(wide, block * 16);
+	} else {
+		for (u32 pixel = 0; pixel < 16; ++pixel) {
+			dacPixel(wide, true, block * 16 + pixel);
+		}
+	}
+}
+
+// Fast: a line's layers and sprites drawn at once as it starts, from what the VDP holds then: what the
+// slots would have fetched with nothing changing during the line (and the line before, for the sprites).
+// What the slots draw over it (a CRAM write's dot) is drawn after. The fetches are those of the slots, column by column, without their state;
+// the scroll and window values are still latched in their own slots in the line before.
+
+// A layer's pixels for the line, into its pixels from 16 on, as layerPatternFetch leaves them.
+static void fastLayer(struct MdLayer* layer, bool a, bool wide) {
+	u32 const interlace = v.io.interlaceMode == 3;
+	u32 const columns = wide ? 20 : 16;
+	u32 const y = interlace ? vcounter() << 1 | v.state.field : vcounter();
+	u32 const hscroll = layer->hscroll;  // (as hscrollFetch latched it in the line before)
+	u32 hmask = 32 * (1 + v.layers.nametableWidth) - 1, vmask = 32 * (1 + v.layers.nametableHeight) - 1;
+	if (v.layers.nametableHeight == 2) {
+		vmask = (32 * (1 + 3) - 1) & ~(1u << 6);
+	}
+	if (v.layers.nametableWidth == 2) {
+		hmask = 31, vmask = 0;
+	}
+	u32 const planeAddress = layer->nametableAddress & 0x7fff;
+	u32 const windowAddress = (h40() ? v.window.nametableAddress & ~0x400 : v.window.nametableAddress) & 0x7fff;
+	u32 const windowHmask = h40() ? 63 : 31;
+	u32 const fullVscroll = layer->vscroll;  // (vscrollFetch's)
+	struct MdU128 colors = {0, 0}, extras = {0, 0};
+	u8 windowed[2] = {0, 0};
+	for (i32 k = -1; k < (i32) columns; ++k) {
+		u32 vscroll = fullVscroll;
+		if (v.layers.vscrollMode) {
+			vscroll = k < 0 ? (h40() ? vsramRead(38) & vsramRead(39) : 0) & 0x3ff : vsramRead((u32) k << 1 | !a) & 0x3ff;
+		}
+		u32 attrAddress = planeAddress, attrHmask = hmask, attrVmask = vmask, attrHscroll = hscroll, attrVscroll = vscroll;
+		if (a) {
+			if (k < 0) {
+				windowed[0] = windowed[1] = 0;
+			} else {
+				windowed[0] = windowed[1];
+				windowed[1] = (((i32) k << 4 < v.window.latch.hoffset) ^ v.window.latch.hdirection) || (((i32) vcounter() < v.window.latch.voffset) ^ v.window.latch.vdirection);
+				if (windowed[1]) {
+					attrAddress = windowAddress, attrHmask = windowHmask, attrVmask = 31, attrHscroll = 0, attrVscroll = 0;
+				}
+			}
+		}
+		i32 x = k * 16 - (i32) (attrHscroll & ~15u);
+		u32 ly = y + attrVscroll;
+		i32 tileX = x >> 3 & (i32) attrHmask;
+		u32 tileY = ly >> (3 + interlace) & attrVmask;
+		u32 mapAddress = (attrAddress + ((tileY * (1u + attrHmask) + (u32) tileX) & 0xfff)) & 0x7fff;
+		for (int n = 0; n < 2; ++n) {
+			u16 data = vramRead(mapAddress);
+			mapAddress = (mapAddress + 1) & 0x7fff;
+			u32 mapped = (BITS(data, 0, 10) << (4 + interlace)) & 0x7fff;
+			u32 pixelY = ly & (7 + interlace * 8);
+			if (BIT(data, 12)) {
+				pixelY ^= 7 + interlace * 8;
+			}
+			u32 pattern = (mapped + (pixelY << 1)) & 0x7fff;
+			u32 extra = BIT(data, 15) << 2 | BITS(data, 13, 14);
+			shiftIn(&extras, extra * 0x11111111u);
+			u32 row = (u32) vramRead(layer->generatorAddress | pattern) << 16 | vramRead(layer->generatorAddress | ((pattern + 1) & 0x7fff));
+			shiftIn(&colors, BIT(data, 11) ? hflip(row) : row);
+		}
+		if (k < 0) {
+			continue;
+		}
+		u32 const fine = attrHscroll & 15;
+		u8* out = &layer->pixels[(k + 1) * 16];
+		if (!(windowed[0] && !windowed[1] && (hscroll & 15))) {
+			u64 c = fine ? colors.lo >> fine * 4 | colors.hi << (64 - fine * 4) : colors.lo;
+			u64 e = fine ? extras.lo >> fine * 4 | extras.hi << (64 - fine * 4) : extras.lo;
+			unpackRow(out, c, e);
+			continue;
+		}
+		for (i32 index = 15; index >= 0; --index) {
+			// The left edge of a window with a fine scroll repeats the next column (a bug of the hardware).
+			u32 shift = ((u32) index + fine) * 4;
+			if (15 - (u32) index < (hscroll & 15)) {
+				shift += 64;
+			}
+			shift &= 0xff;
+			u32 color = shiftOut(&colors, shift);
+			u32 extra = shiftOut(&extras, shift);
+			if (color) {
+				color |= (extra & 3) << 4;
+			}
+			*out++ = (u8) (color | (extra & 4) << 5);
+		}
+	}
+}
+
+// The lines the VDP blanks, by the counter.
+static inline bool blankLine(u32 y) {
+	return v30() ? y >= 0x0f0 && y < 0x1ff : y >= 0x0e0 && y < 0x1ff;
+}
+
+// The sprites for the line: those the line before found, fetched and drew in its slots (spriteScan,
+// spriteMappingFetch, spritePatternFetch), into the sprite pixels.
+static void fastSprites(bool wide) {
+	for (int n = 0; n < 512; ++n) {
+		v.sprite.pixels[n] &= 0x80;
+	}
+	u32 const before = vcounter() == v.state.topline ? v.state.bottomline : (vcounter() - 1) & 0x1ff;
+	if (blankLine(before) || blankLine(vcounter())) {
+		return;
+	}
+	u32 const interlace = v.io.interlaceMode == 3;
+	i32 y = 129 + ((i32) (before << 23) >> 23);
+	if (interlace) {
+		y = y << 1 | v.state.field;
+	}
+	u32 const lineLimit = wide ? 20 : 16, frameLimit = wide ? 80 : 64;
+	u8 visible[20];
+	u32 count = 0, link = 0;
+	for (u32 examined = 0; examined < frameLimit && count < lineLimit; ++examined) {
+		u32 id = link;
+		link = v.sprite.cache[id].link;
+		i32 objectY = v.sprite.cache[id].y & (interlace ? 1023 : 511);
+		i32 height = (1 + v.sprite.cache[id].height) << (3 + interlace);
+		if (y >= objectY && y < objectY + height) {
+			visible[count++] = (u8) id;
+		}
+		if (!link || link >= frameLimit) {
+			break;
+		}
+	}
+	u32 baseAddress = v.sprite.nametableAddress;
+	if (h40()) {
+		baseAddress &= ~0x1ffu;
+	}
+	u32 index = 0, slice = 0;
+	bool masked = false;
+	for (u32 call = 0; call < (wide ? 40u : 32u); ++call) {
+		if (index >= count) {
+			v.sprite.maskCheck = 0;
+			continue;
+		}
+		u32 id = visible[index];
+		u32 width = v.sprite.cache[id].width, height = (1u + v.sprite.cache[id].height) << (3 + interlace);
+		u16 d2 = vramRead(baseAddress + id * 4 + 2), d3 = vramRead(baseAddress + id * 4 + 3);
+		u32 objectX = d3 & 0x1ff;
+		if (!masked) {
+			if (v.sprite.maskCheck && !objectX) {
+				masked = true;
+			} else {
+				i32 row = y - (v.sprite.cache[id].y & (interlace ? 1023 : 511));
+				if (BIT(d2, 12)) {
+					row = (i32) (height - 1) - row;
+				}
+				row &= 31;
+				u32 mapped = (BITS(d2, 0, 10) << (4 + interlace)) & 0x7fff;
+				mapped = (mapped + ((u32) (row >> (3 + interlace)) << (4 + interlace))) & 0x7fff;
+				mapped = (mapped + (((u32) row & (7 + interlace * 8)) << 1)) & 0x7fff;
+				u32 x = slice * 8u;
+				if (BIT(d2, 11)) {
+					x = ((1u + width) << 3) - 1 - x;
+				}
+				u32 tileAddress = (mapped + (((x >> 3) * (height >> (3 + interlace))) << (4 + interlace))) & 0x7fff;
+				u32 data = (u32) vramRead(v.sprite.generatorAddress | tileAddress) << 16 | vramRead(v.sprite.generatorAddress | ((tileAddress + 1) & 0x7fff));
+				if (BIT(d2, 11)) {
+					data = hflip(data);
+				}
+				u8 extra = (u8) (BITS(d2, 13, 14) << 4 | BIT(d2, 15) << 7);
+				for (u32 n = 0; n < 8; ++n) {
+					u32 at = (objectX + slice * 8u + n - 128) & 0x1ff;
+					u32 color = data >> 28;
+					data <<= 4;
+					if (v.sprite.pixels[at] & 0xf) {
+						if (color) {
+							v.sprite.collision = 1;
+						}
+					} else {
+						v.sprite.pixels[at] = (u8) (color | extra);
+					}
+				}
+				if (objectX) {
+					v.sprite.maskCheck = 1;
+				}
+			}
+		}
+		if (++slice >= 1 + width) {
+			slice = 0;
+			index++;
+		}
+	}
+}
+
+static void fastLine(bool wide) {
+	if (v.dac.pixels < 0) {
+		return;
+	}
+	v.den = displayEnable();
+	if (v.den && !v.top) {
+		fastLayer(&v.layerA, true, wide);
+		fastLayer(&v.layerB, false, wide);
+		fastSprites(wide);
+	}
+	for (u32 block = 0; block < (wide ? 20u : 16u); ++block) {
+		columnPixels(wide, block);
+	}
+}
+
 // One slot: this line is one per source line, since where it stops is named by the line number.
 #define TICK(refresh) \
 	if (plain) { \
@@ -1483,6 +1709,19 @@ static u64 quietUntil(void) {
 // A line, or the rest of one. True if it stopped for the 68000 (false: the line ended).
 static bool line(void) {
 	bool wide = v.latch.displayWidth;
+	// Fast draws the line's layers and sprites at once (fastLine), so its slots only time the VDP: SKIP is
+	// a fetch it leaves out, FETCH one it leaves out while the display is on (off, it gives its slot to
+	// the FIFO).
+	bool const fast = armgenMode == MODE_FAST && !v.dac.test.disableLayers && !v.dac.test.forceLayer && !v.sprite.test.disablePhase1 &&
+	                  !v.sprite.test.disablePhase2 && !v.sprite.test.disablePhase3;
+#define SKIP(call) \
+	if (!fast) { \
+		call; \
+	}
+#define FETCH(call) \
+	if (!fast || !displayEnable()) { \
+		call; \
+	}
 	switch (v.pc) {
 	case 0:
 		plain = 0;
@@ -1499,18 +1738,21 @@ static bool line(void) {
 		}
 		v.dac.active = v.dac.pixels < 0 ? -1 : v.dac.pixels + 13 * (wide ? 4 : 5);
 		v.state.hcounter = 0;
-		spriteBegin();
+		SKIP(spriteBegin());
 
 		// The columns: sixteen pixels each, of eight slots.
 		v.top = vcounter() == v.state.topline;
 		fillBorder(13, 0x00b, 0x00d);
+		if (fast) {
+			fastLine(wide);
+		}
 		for (v.block = 0; v.block < (wide ? 20 : 16); v.block++) {
-			vscrollFetchColumn(v.block);
-			layerAttributesFetch(&v.layerA);
-			layerAttributesFetch(&v.layerB);
-			windowAttributesFetch(v.block);
+			SKIP(vscrollFetchColumn(v.block));
+			SKIP(layerAttributesFetch(&v.layerA));
+			SKIP(layerAttributesFetch(&v.layerB));
+			SKIP(windowAttributesFetch(v.block));
 			TICK(false);
-			layerMappingFetch(&v.layerA, v.block);
+			FETCH(layerMappingFetch(&v.layerA, v.block));
 			if ((v.block & 3) == 3) {
 				TICK(true);
 			} else {
@@ -1519,29 +1761,19 @@ static bool line(void) {
 			}
 			v.den = displayEnable();
 			TICK(false);
-			layerPatternFetch(&v.layerA, (u32) v.block * 2 + 2);
+			FETCH(layerPatternFetch(&v.layerA, (u32) v.block * 2 + 2));
 			TICK(false);
-			layerPatternFetch(&v.layerA, (u32) v.block * 2 + 3);
+			FETCH(layerPatternFetch(&v.layerA, (u32) v.block * 2 + 3));
 			TICK(false);
-			layerMappingFetch(&v.layerB, v.block);
+			FETCH(layerMappingFetch(&v.layerB, v.block));
 			TICK(false);
-			spriteMappingFetch();
+			FETCH(spriteMappingFetch());
 			TICK(false);
-			layerPatternFetch(&v.layerB, (u32) v.block * 2 + 2);
+			FETCH(layerPatternFetch(&v.layerB, (u32) v.block * 2 + 2));
 			TICK(false);
-			layerPatternFetch(&v.layerB, (u32) v.block * 2 + 3);
-			if (v.dac.pixels >= 0) {
-				if (!v.den || v.top) {
-					for (u32 pixel = 0; pixel < 16; ++pixel) {
-						dacPixel(wide, false, (u32) v.block * 16 + pixel);
-					}
-				} else if (!v.io.shadowHighlightEnable && !v.dac.test.disableLayers && !v.dac.test.forceLayer) {
-					dacColumn(wide, (u32) v.block * 16);
-				} else {
-					for (u32 pixel = 0; pixel < 16; ++pixel) {
-						dacPixel(wide, true, (u32) v.block * 16 + pixel);
-					}
-				}
+			FETCH(layerPatternFetch(&v.layerB, (u32) v.block * 2 + 3));
+			if (!fast) {
+				columnPixels(wide, v.block);
 			}
 		}
 		fillBorder(14, 0x118, 0x15a);
@@ -1555,16 +1787,16 @@ static bool line(void) {
 		TICK(false);
 		slot();
 		vscrollFetch();
-		spriteEnd();
+		SKIP(spriteEnd());
 		for (v.cycle = 0; v.cycle < 4; v.cycle++) {
 			TICK(false);
-			spritePatternFetch();
+			FETCH(spritePatternFetch());
 		}
 		if (!wide) {
 			for (v.cycle = 0; v.cycle < 13; v.cycle++) {
 				TICK(false);
-				spritePatternFetch();
-				spriteScan();
+				FETCH(spritePatternFetch());
+				FETCH(spriteScan());
 			}
 			// (Nemesis's notes have this free slot four slots earlier.)
 			TICK(false);
@@ -1572,67 +1804,67 @@ static bool line(void) {
 			windowBegin();
 			for (v.cycle = 0; v.cycle < 9; v.cycle++) {
 				TICK(false);
-				spritePatternFetch();
-				spriteScan();
+				FETCH(spritePatternFetch());
+				FETCH(spriteScan());
 			}
 			TICK(false);
 			slot();
-			layerBegin(&v.layerA);
-			layerBegin(&v.layerB);
+			SKIP(layerBegin(&v.layerA));
+			SKIP(layerBegin(&v.layerB));
 		} else {
 			for (v.cycle = 0; v.cycle < 19; v.cycle++) {
 				TICK(false);
-				spritePatternFetch();
-				spriteScan();
+				FETCH(spritePatternFetch());
+				FETCH(spriteScan());
 			}
 			TICK(false);
 			slot();
 			for (v.cycle = 0; v.cycle < 11; v.cycle++) {
 				TICK(false);
-				spritePatternFetch();
-				spriteScan();
+				FETCH(spritePatternFetch());
+				FETCH(spriteScan());
 			}
-			layerBegin(&v.layerA);
-			layerBegin(&v.layerB);
+			SKIP(layerBegin(&v.layerA));
+			SKIP(layerBegin(&v.layerB));
 			windowBegin();
 		}
 		TICK(false);
 		hscrollFetch();
 		for (v.cycle = 0; v.cycle < 4; v.cycle++) {
 			TICK(false);
-			spritePatternFetch();
-			spriteScan();
+			FETCH(spritePatternFetch());
+			FETCH(spriteScan());
 		}
-		vscrollFetchColumn(-1);
-		layerAttributesFetch(&v.layerA);
-		layerAttributesFetch(&v.layerB);
-		windowAttributesFetch(-1);
+		SKIP(vscrollFetchColumn(-1));
+		SKIP(layerAttributesFetch(&v.layerA));
+		SKIP(layerAttributesFetch(&v.layerB));
+		SKIP(windowAttributesFetch(-1));
 		TICK(false);
-		layerMappingFetch(&v.layerA, -1);
+		FETCH(layerMappingFetch(&v.layerA, -1));
 		if (!displayEnable()) {
 			TICK(true);
 		} else {
 			TICK(false);
-			spritePatternFetch();
-			spriteScan();
+			FETCH(spritePatternFetch());
+			FETCH(spriteScan());
 		}
 		TICK(false);
-		layerPatternFetch(&v.layerA, 0);
-		spriteScan();
+		FETCH(layerPatternFetch(&v.layerA, 0));
+		FETCH(spriteScan());
 		TICK(false);
-		layerPatternFetch(&v.layerA, 1);
-		spriteScan();
+		FETCH(layerPatternFetch(&v.layerA, 1));
+		FETCH(spriteScan());
 		TICK(false);
-		layerMappingFetch(&v.layerB, -1);
+		FETCH(layerMappingFetch(&v.layerB, -1));
 		TICK(false);
-		spritePatternFetch();
-		spriteScan();
+		FETCH(spritePatternFetch());
+		FETCH(spriteScan());
 		TICK(false);
-		layerPatternFetch(&v.layerB, 0);
-		spriteScan();
+		FETCH(layerPatternFetch(&v.layerB, 0));
+		FETCH(spriteScan());
 		TICK(false);
-		layerPatternFetch(&v.layerB, 1);
-		spriteScan();
+		FETCH(layerPatternFetch(&v.layerB, 1));
+		FETCH(spriteScan());
 
 		if (vcounter() == v.state.bottomline) {
 			v.latch.interlace = v.io.interlaceMode & 1;
@@ -1644,6 +1876,8 @@ static bool line(void) {
 	}
 	v.pc = 0;
 	return false;
+#undef SKIP
+#undef FETCH
 }
 
 void mdVdpRun(void) {
