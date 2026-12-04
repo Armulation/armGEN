@@ -43,6 +43,7 @@ static void busWriteByte(struct M32xCpu* c, u32 address, u32 data);
 static void busWriteWord(struct M32xCpu* c, u32 address, u32 data);
 static void busWriteLong(struct M32xCpu* c, u32 address, u32 data);
 static void wake(struct M32xCpu* c, u64 t);
+static bool jitFlush;  // all compiled code dropped before the next block (m32xjit.inc)
 static void wakeBoth(u64 t);
 
 #define SH2_OBSERVE(S, expression) (CPU(S)->at < CPU(S)->done ? CPU(S)->log[CPU(S)->at++] : logged(CPU(S), (u64) (expression)))
@@ -1202,6 +1203,8 @@ static void pollSkip(struct M32xCpu* c) {
 	c->pollRegs = S->regs;
 }
 
+#include "m32xjit.inc"
+
 // Units for ever: it leaves by a jump out, and comes back to the unit it left.
 static NOINLINE void run(struct M32xCpu* c) {
 	c->parked = false;
@@ -1226,10 +1229,11 @@ static NOINLINE void run(struct M32xCpu* c) {
 			c->sh.regs = c->start;
 			c->sh.exceptions = c->startExceptions;
 		} else {
-			leanRun(c);
-			if (arq_genMode == MODE_FAST) {
-				pollSkip(c);
+			if (arq_genMode == MODE_FAST && fastUnits(c)) {
+				fastHandover(c);
+				continue;
 			}
+			leanRun(c);
 			if (m32x.trace) {
 				m32x.trace(c == &m32x.shs, c->sh.regs.PC, c->sh.regs.R[0] ^ c->sh.regs.R[15] ^ c->sh.regs.PR);
 			}
@@ -1317,6 +1321,7 @@ void m32xLoad(const u8* vectors, const u8* master, const u8* slave) {
 }
 
 void m32xPower(bool reset) {
+	m32xJitFlush();
 	memset(m32x.sdram, 0, sizeof(m32x.sdram));
 	threadFrequency(&m32x.shm.thread, md.frequency / 7.0 * 3.0);
 	threadFrequency(&m32x.shs.thread, md.frequency / 7.0 * 3.0);

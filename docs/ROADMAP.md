@@ -37,4 +37,5 @@ Each step ends with its part matching ares in `tools/gate.sh` or a test of its o
    only when it reaches them or the VDP's next line event comes; `genrun` with `LOCK=1` compares it
    with Exact frame by frame, and so far its output is Exact's. The SH-2s' countdown loops and waits
    on an interrupt go by in whole turns in every mode; in Fast, an SH-2 waiting on the other parts
-   runs on ahead and is put back if anything could end its wait.
+   runs on ahead and is put back if anything could end its wait, and the SH-2s are recompiled
+   (src/md/m32xjit.inc, AArch64 and x86-64 code from arqSAT's emitter).

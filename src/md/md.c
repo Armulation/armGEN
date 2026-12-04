@@ -1740,6 +1740,7 @@ bool mdStateLoad(const u8* state, size_t size) {
 		memcpy(&m32x, at, sizeof(m32x));
 		at += sizeof(m32x);
 		m32x.trace = trace, m32x.pwmSample = pwmSample;
+		m32xJitFlush();
 		m32x.shm.sh.link = &m32x.shs.sh, m32x.shs.sh.link = &m32x.shm.sh;
 		struct Thread* const threads[] = {NULL, &md.cpuThread, &m32x.shm.thread, &m32x.shs.thread};
 		m32x.shm.waiting = threads[*at++ & 3];

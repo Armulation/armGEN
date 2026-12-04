@@ -122,6 +122,8 @@ extern struct M32x m32x;
 void m32xLoad(const u8* vectors, const u8* master, const u8* slave);
 void m32xPower(bool reset);
 void m32xClocksReduced(u64 reduce);
+void m32xJitFlush(void);  // memory changed under the compiled code (a state loaded)
+extern bool m32xJitOn;
 void m32xSync(void);  // the 68000 lets the 32X catch up
 void m32xVblank(bool line);
 void m32xHblank(bool line);

@@ -802,6 +802,7 @@ int main(int argc, char** argv) {
 	}
 	lockLog = getenv("LOCKLOG") ? fopen(getenv("LOCKLOG"), "w") : NULL;
 	mdRenderThreads(!getenv("THREADS") || strcmp(getenv("THREADS"), "0"));
+	m32xJitOn = !getenv("JIT") || strcmp(getenv("JIT"), "0");
 	if (!strcmp(argv[1], "sg") || !strcmp(argv[1], "sc")) {
 		sgSetModel(!strcmp(argv[1], "sc") ? SG_SC3000 : SG_SG1000);
 		return sg1000(argv[2], strtoull(argv[3], NULL, 10));
