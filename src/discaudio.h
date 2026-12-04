@@ -1,8 +1,8 @@
 /* Copyright (c) 2026 Magnominus
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
-#ifndef ARMGEN_DISCAUDIO_H
-#define ARMGEN_DISCAUDIO_H
+#ifndef ARQ_GEN_DISCAUDIO_H
+#define ARQ_GEN_DISCAUDIO_H
 
 #include "common.h"
 

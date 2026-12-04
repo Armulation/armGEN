@@ -3,8 +3,8 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  * Ported from ares (ISC); see LICENSES/ISC-ares.txt. */
-#ifndef ARMGEN_SG_H
-#define ARMGEN_SG_H
+#ifndef ARQ_GEN_SG_H
+#define ARQ_GEN_SG_H
 
 #include "../common.h"
 #include "../sn76489.h"

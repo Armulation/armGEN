@@ -280,7 +280,7 @@ static int stepTry(struct M32xCpu* c, u32 clocks) {
 		advance(c, clocks);
 		c->stage = 2;
 		if (c->cyclesUntilSh2Sync <= 0) {
-			c->cyclesUntilSh2Sync = armgenMode == MODE_FAST ? 64 : 10;  // (Fast: coarser, as in md.c)
+			c->cyclesUntilSh2Sync = arq_genMode == MODE_FAST ? 64 : 10;  // (Fast: coarser, as in md.c)
 			c->stage = 1;
 		}
 	}
@@ -302,7 +302,7 @@ static int stepTry(struct M32xCpu* c, u32 clocks) {
 	if (c->stage == 2) {
 		c->stage = 4;
 		if (c->cyclesUntilM68kSync <= 0) {
-			c->cyclesUntilM68kSync = armgenMode == MODE_FAST ? 256 : 50;
+			c->cyclesUntilM68kSync = arq_genMode == MODE_FAST ? 256 : 50;
 			c->stage = 3;
 		}
 	}
@@ -326,7 +326,7 @@ static inline void step(struct M32xCpu* c, u32 clocks) {
 		return;
 	}
 	// no handover can come of it (Fast hands over only between units: see run)
-	if ((c->stage == 0 && c->cyclesUntilSh2Sync > (i32) clocks && c->cyclesUntilM68kSync > (i32) clocks) || (armgenMode == MODE_FAST && c->stage == 0)) {
+	if ((c->stage == 0 && c->cyclesUntilSh2Sync > (i32) clocks && c->cyclesUntilM68kSync > (i32) clocks) || (arq_genMode == MODE_FAST && c->stage == 0)) {
 		advance(c, clocks);
 	} else {
 		stepNow(c, clocks);
@@ -843,7 +843,7 @@ wdt:
 }
 
 static inline u32 leanBudget(const struct M32xCpu* c) {
-	if (armgenMode == MODE_FAST) {
+	if (arq_genMode == MODE_FAST) {
 		// (Fast: up to the 68000's clock, at which it hands back: see fastHandover)
 		u64 m68k = md.cpuThread.clock > c->thread.clock ? (md.cpuThread.clock - c->thread.clock) / c->thread.scalar : 0;
 		u32 sync = c->cyclesUntilSh2Sync > 1 ? (u32) c->cyclesUntilSh2Sync - 1 : 0;
@@ -1066,7 +1066,7 @@ static int leanRun(struct M32xCpu* c) {
 				u32 n = 16, per = 2;
 				if (opcode == 0xaffe ? braToItself(l, address, opcode) : countdown(S, l, address, opcode, &n, &per)) {
 					u32 turns = n < 16 ? S->regs.R[n] - 1 : ~0u;
-					if (armgenMode == MODE_FAST && !c->nested && turns) {
+					if (arq_genMode == MODE_FAST && !c->nested && turns) {
 						// (Fast: parked instead, on past the others)
 						advance(c, used);
 						used = 0;
@@ -1091,10 +1091,10 @@ static int leanRun(struct M32xCpu* c) {
 		if (used) {
 			advance(c, used);
 		}
-		if (used < budget || (armgenMode == MODE_FAST && !budget)) {
+		if (used < budget || (arq_genMode == MODE_FAST && !budget)) {
 			return STEP_DONE;
 		}
-		if (armgenMode == MODE_FAST) {
+		if (arq_genMode == MODE_FAST) {
 			continue;
 		}
 		// Then one at a time, the timers counting or a handover coming in its clock.
@@ -1128,7 +1128,7 @@ static int leanRun(struct M32xCpu* c) {
 		}
 		if (c->cyclesUntilSh2Sync > 1 && c->cyclesUntilM68kSync > 1) {
 			advance(c, 1);
-		} else if (armgenMode == MODE_FAST) {
+		} else if (arq_genMode == MODE_FAST) {
 			return STEP_DONE;  // the handover, between units (run)
 		} else {
 			// A handover may come of the clock: the unit as run would leave it, with what it looked at.
@@ -1227,7 +1227,7 @@ static NOINLINE void run(struct M32xCpu* c) {
 			c->sh.exceptions = c->startExceptions;
 		} else {
 			leanRun(c);
-			if (armgenMode == MODE_FAST) {
+			if (arq_genMode == MODE_FAST) {
 				pollSkip(c);
 			}
 			if (m32x.trace) {
@@ -1241,7 +1241,7 @@ static NOINLINE void run(struct M32xCpu* c) {
 		c->at = 0;
 		unit(c);
 		c->running = false;
-		if (armgenMode == MODE_FAST) {
+		if (arq_genMode == MODE_FAST) {
 			fastHandover(c);
 		}
 	}

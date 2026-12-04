@@ -33,7 +33,7 @@ auto option(string name, string value) -> bool;
 }
 
 // The frame the controls are those of: moved on at the CPU's next instruction after a frame ends
-// (tools/ref/build.sh puts the call in ares's CPU), where armGEN's frames end.
+// (tools/ref/build.sh puts the call in ares's CPU), where arqGEN's frames end.
 uint64_t aresrunInputFrame = 0, aresrunFrames = 0;
 extern "C" void aresrunInstruction() { aresrunInputFrame = aresrunFrames; }
 

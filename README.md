@@ -1,4 +1,4 @@
-# armGEN
+# arqGEN
 
 An emulator for Sega's 8- and 16-bit consoles, built for ARM and x86 handhelds: SG-1000, Master
 System, Game Gear, Mega Drive (Genesis), Mega CD (Sega CD) and 32X. It is a C port of
@@ -16,7 +16,7 @@ checked against ares itself, frame by frame and sample by sample.
 | 32X | Runs: both SH-2s with their cache, timers, DMA and serial link, the frame buffer and the PWM sound. Pictures and sound match ares on the games checked. Not yet: 32X games on CD. |
 
 There is no frontend yet: `genrun` runs a game headless for the checks. A libretro core and the
-Armulators app come later, with save files and save states.
+Arqulators app come later, with save files and save states.
 
 ## Building
 

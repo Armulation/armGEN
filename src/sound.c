@@ -5,4 +5,4 @@
 
 void (*soundWrite)(int chip, u8 address, u8 data);
 
-u8 armgenMode;
+u8 arq_genMode;

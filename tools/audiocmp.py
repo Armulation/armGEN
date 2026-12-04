@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# audiocmp.py ares.pcm armgen.pcm channels [late]: whether the two 16-bit streams are the same, ares's
+# audiocmp.py ares.pcm arq_gen.pcm channels [late]: whether the two 16-bit streams are the same, ares's
 # coming two samples late (its resampler's delay) unless late says otherwise. Prints "same" or where they first differ. One may run on
-# past the other: ares stops in the middle of the last frame's last instruction and armGEN after it,
+# past the other: ares stops in the middle of the last frame's last instruction and arqGEN after it,
 # and on a Mega Drive a DMA can hold that instruction for a millisecond or more.
 import array, sys
 

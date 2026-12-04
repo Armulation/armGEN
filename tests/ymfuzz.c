@@ -2,7 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-// ymfuzz seed samples: armGEN's YM2413 given random register writes between samples, printing a hash
+// ymfuzz seed samples: arqGEN's YM2413 given random register writes between samples, printing a hash
 // of what it played, to compare with ares's (tools/ref/ymref.cpp).
 #include "../src/ym2413.h"
 

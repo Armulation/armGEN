@@ -10,10 +10,10 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
-#if defined(__SSE2__) && !defined(ARMGEN_SCALAR)
+#if defined(__SSE2__) && !defined(ARQ_GEN_SCALAR)
 #define VDP_SSE2
 #include <emmintrin.h>
-#elif defined(__ARM_NEON) && !defined(ARMGEN_SCALAR)
+#elif defined(__ARM_NEON) && !defined(ARQ_GEN_SCALAR)
 #define VDP_NEON
 #include <arm_neon.h>
 #endif
@@ -1082,7 +1082,7 @@ static void dacDot(u32 hpos, u32 color) {
 	}
 	u32 px = 5 << 9 | (color & 0x1ff);
 	u32* out = &md.canvas[v.dac.pixels + index];
-	if (mdRenderThreaded && armgenMode == MODE_FAST && !md.mega32X) {
+	if (mdRenderThreaded && arq_genMode == MODE_FAST && !md.mega32X) {
 		// (After the line it is on, which the thread draws.)
 		struct MdLine* l = mdLineNext(true);
 		l->dot = 1, l->out = out, l->color = (u16) color, l->h40 = h40();
@@ -1427,7 +1427,7 @@ static void frame(void) {
 	md.pending++;
 	// ares's screen clears a picture once it has been shown, so a frame is drawn on a blank one. (Fast
 	// draws over the last picture but one: each row shown is drawn again unless the screen's size changes.)
-	if (armgenMode != MODE_FAST) {
+	if (arq_genMode != MODE_FAST) {
 		memset(md.canvas, 0, sizeof(u32) * MD_SCREEN_WIDTH * md.rows);
 	}
 	// As ares's scheduler does when it leaves for a frame: every clock back by the one furthest behind.
@@ -1455,7 +1455,7 @@ static void frame(void) {
 // Z80's interrupt at hcounter 0, the horizontal interrupt's count): each slot before that is 16 clocks
 // or more, the one under way included.
 static u64 quietUntil(void) {
-	if (!(md.vdpLazy || (armgenMode == MODE_FAST && md.megaCD && !md.mega32X)) || v.command.pending || v.dma.active || !fifoEmpty() || !slotFull(&v.prefetch.slot) || md.bus.acquired
+	if (!(md.vdpLazy || (arq_genMode == MODE_FAST && md.megaCD && !md.mega32X)) || v.command.pending || v.dma.active || !fifoEmpty() || !slotFull(&v.prefetch.slot) || md.bus.acquired
 	    || vcounter() == v.state.bottomline || v.irq.delay) {
 		return 0;
 	}
@@ -1908,7 +1908,7 @@ static bool line(void) {
 	// (The form a line starts in is kept to its end, so a change of mode or a state loaded takes effect at
 	// the next.)
 	if (v.pc == 0) {
-		v.fastLine = armgenMode == MODE_FAST && !v.dac.test.disableLayers && !v.dac.test.forceLayer && !v.sprite.test.disablePhase1 &&
+		v.fastLine = arq_genMode == MODE_FAST && !v.dac.test.disableLayers && !v.dac.test.forceLayer && !v.sprite.test.disablePhase1 &&
 		             !v.sprite.test.disablePhase2 && !v.sprite.test.disablePhase3;
 	}
 	bool const fast = v.fastLine;
@@ -2356,8 +2356,8 @@ void mdVdpWrite(unsigned upper, unsigned lower, u32 address, u16 data) {
 	case 0x14:
 		// A byte written to an even address doesn't reach the PSG.
 		if (lower) {
-			u64 due = armgenMode == MODE_FAST ? md.apuThread.clock : mdSoundDue;
-			if (armgenMode != MODE_EXACT && md.active == MD_ACTIVE_APU && md.psgThread.clock < due) {
+			u64 due = arq_genMode == MODE_FAST ? md.apuThread.clock : mdSoundDue;
+			if (arq_genMode != MODE_EXACT && md.active == MD_ACTIVE_APU && md.psgThread.clock < due) {
 				mdPsgRunTo(due);  // Balanced and Fast: the PSG is behind the Z80 that writes to it
 			}
 			sn76489Write(&v.psg.chip, (u8) data);

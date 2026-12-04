@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 // z80ref seed instructions: ares's Z80 run on random memory (tests/z80bus.h), printing what
-// tests/z80fuzz.c prints for armGEN's, for the two to be compared. TRACE=from prints every
+// tests/z80fuzz.c prints for arqGEN's, for the two to be compared. TRACE=from prints every
 // instruction from that one on.
 #include <ares/ares.hpp>
 #include <component/processor/z80/z80.hpp>

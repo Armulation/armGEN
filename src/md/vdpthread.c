@@ -7,7 +7,7 @@
 #include <sched.h>
 #include <string.h>
 
-// Fast's lines drawn on a thread of their own, as armSNES's renderer is: fed in order through a ring of
+// Fast's lines drawn on a thread of their own, as arqSNES's renderer is: fed in order through a ring of
 // the writes to the VDP's memories and the lines (and CRAM dots) to draw, each line drawn with the
 // memories as they were when it started. Without the thread, a line is drawn at once from the VDP's own.
 

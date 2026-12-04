@@ -24,10 +24,10 @@ Each step ends with its part matching ares in `tools/gate.sh` or a test of its o
    the ports, the SC-3000's keyboard, and options for model, region, BIOS, TMSS, borders, the left
    bar, aspect ratio, the Game Gear's wider screen, LCD ghosting, NTSC filters, interlace, chip and
    per-channel volumes, a low-pass filter and EQ, mono, VGM logging, the light-gun crosshair, the
-   mouse's and paddle's feel, and the CPU's clock (25% to 400%). Left: the Armulators app, touch
+   mouse's and paddle's feel, and the CPU's clock (25% to 400%). Left: the Arqulators app, touch
    input. Not exact, so for Balanced and Fast: no sprite limit, per-tile vertical scroll.
 6. **Speed.** Line and span renderers checked against the pixel ones, the sound chips batched,
-   recompilers for the SH-2s, and Balanced and Fast modes as in the other Armulators cores.
+   recompilers for the SH-2s, and Balanced and Fast modes as in the other Arqulators cores.
    Started on Exact: the VDPs are left behind the CPU while nothing could see them, the SH-2s run
    instructions that touch only their registers without the log and hand over to each other in
    place, a column's pixels are mixed in one pass, the Mega Drive VDP's quiet slots go by with only

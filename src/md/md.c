@@ -139,7 +139,7 @@ static u64 catchAt;
 // The parts behind the 68000 catch up with it, in ares's order.
 static void catchUp(void) {
 	if (md.apuThread.clock < md.cpuThread.clock) {
-		if (armgenMode == MODE_FAST && !md.apu.running && !md.bus.acquired) {
+		if (arq_genMode == MODE_FAST && !md.apu.running && !md.bus.acquired) {
 			mdApuRunFast();
 		} else {
 			mdApuRun();
@@ -158,7 +158,7 @@ static void catchUp(void) {
 	}
 	if (md.cpu.cyclesUntilFullSync <= 0) {
 		// (Fast syncs the 32X's SH-2s more coarsely, and before the 68000 reaches the 32X: mdBusRead.)
-		md.cpu.cyclesUntilFullSync = armgenMode == MODE_FAST && md.mega32X ? 128 : md.cpu.minCyclesBetweenSyncs;
+		md.cpu.cyclesUntilFullSync = arq_genMode == MODE_FAST && md.mega32X ? 128 : md.cpu.minCyclesBetweenSyncs;
 		for (int n = 0; n < 2; ++n) {
 			if ((md.ports[n].device == MD_PAD_FIGHTING || md.ports[n].device == MD_PAD_MOUSE) && md.padThread[n].clock < md.cpuThread.clock) {
 				padRun(n);
@@ -176,7 +176,7 @@ static void catchUp(void) {
 	}
 	// Balanced: nothing else is seen by the 68000 before the VDP's next line event but through the bus, and
 // the Z80 (cpuWait).
-	catchAt = armgenMode != MODE_EXACT && !md.mega32X && (!md.megaCD || armgenMode == MODE_FAST) && md.cart.board != MD_BOARD_SVP ? md.vdpHorizon : 0;
+	catchAt = arq_genMode != MODE_EXACT && !md.mega32X && (!md.megaCD || arq_genMode == MODE_FAST) && md.cart.board != MD_BOARD_SVP ? md.vdpHorizon : 0;
 }
 
 // The 68000's clock moved on, and the parts behind it catch up.
@@ -193,7 +193,7 @@ static inline void cpuWait(u32 clocks) {
 	if (md.cpuThread.clock >= catchAt) {
 		mdSoundDue = before;
 		catchUp();
-	} else if (armgenMode == MODE_BALANCED && md.apuThread.clock < md.cpuThread.clock) {
+	} else if (arq_genMode == MODE_BALANCED && md.apuThread.clock < md.cpuThread.clock) {
 		mdSoundDue = md.vdpDue = before;
 		mdApuRun();
 		md.vdpDue = md.cpuThread.clock;
@@ -922,7 +922,7 @@ static inline void catchUpFor(u32 address) {
 
 // Fast: the 32X's SH-2s brought up to the 68000 before it reaches the 32X (its frame buffer or registers).
 static inline void sync32x(u32 address) {
-	if (armgenMode == MODE_FAST && md.mega32X && md.active == MD_ACTIVE_CPU &&
+	if (arq_genMode == MODE_FAST && md.mega32X && md.active == MD_ACTIVE_CPU &&
 	    ((address >= 0x840000 && address <= 0x87ffff) || (address >= 0xa15100 && address <= 0xa153ff))) {
 		m32xSync();
 	}

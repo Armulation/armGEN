@@ -200,7 +200,7 @@ static void lockFrame(uint64_t frame, const struct Lock* l) {
 			lockSound[side][chip].count = 0;
 		}
 	}
-	armgenMode = getenv("LOCKBASE") ? (u8) lockMode : MODE_EXACT;  // LOCKBASE=1: both runs in MODE (a state round trip each frame)
+	arq_genMode = getenv("LOCKBASE") ? (u8) lockMode : MODE_EXACT;  // LOCKBASE=1: both runs in MODE (a state round trip each frame)
 	lockSide = 0;
 	bool const logging = getenv("WRITELOG") && getenv("LOCKROWS") && frame == strtoull(getenv("LOCKROWS"), NULL, 10);
 	if (logging) {
@@ -216,7 +216,7 @@ static void lockFrame(uint64_t frame, const struct Lock* l) {
 	u8* const after = malloc(afterSize);
 	l->save(after);
 	l->load(before, size);
-	armgenMode = (u8) lockMode;
+	arq_genMode = (u8) lockMode;
 	lockSide = 1;
 	l->run();
 	if (logging) {
@@ -277,7 +277,7 @@ static void lockFrame(uint64_t frame, const struct Lock* l) {
 	}
 	l->load(after, afterSize);
 	memcpy(l->picture(), picture, l->pixels * sizeof(u32));
-	armgenMode = MODE_EXACT;
+	arq_genMode = MODE_EXACT;
 	lockSide = -1;
 	lockFrames++;
 	lockPictures += pixels != 0;
@@ -798,7 +798,7 @@ int main(int argc, char** argv) {
 	noHash = getenv("NOHASH");
 	if (getenv("MODE")) {
 		lockMode = !strcmp(getenv("MODE"), "fast") ? MODE_FAST : !strcmp(getenv("MODE"), "balanced") ? MODE_BALANCED : MODE_EXACT;
-		armgenMode = getenv("LOCK") ? MODE_EXACT : (u8) lockMode;
+		arq_genMode = getenv("LOCK") ? MODE_EXACT : (u8) lockMode;
 	}
 	lockLog = getenv("LOCKLOG") ? fopen(getenv("LOCKLOG"), "w") : NULL;
 	mdRenderThreads(!getenv("THREADS") || strcmp(getenv("THREADS"), "0"));

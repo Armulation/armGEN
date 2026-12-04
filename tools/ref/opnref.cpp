@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 // opnref seed samples: ares's YM2612 given random register writes between samples, printing a hash of
-// what it played, as tests/opnfuzz.c does for armGEN's.
+// what it played, as tests/opnfuzz.c does for arqGEN's.
 #include <ares/ares.hpp>
 #include <component/audio/ym2612/ym2612.hpp>
 extern "C" void aresrunInstruction() {}

@@ -51,7 +51,7 @@ static void loadError(const char* format, ...) {
 	vsnprintf(text, sizeof(text), format, list);
 	va_end(list);
 	if (logPrintf) {
-		logPrintf(RETRO_LOG_ERROR, "armGEN: %s\n", text);
+		logPrintf(RETRO_LOG_ERROR, "arqGEN: %s\n", text);
 	}
 	struct retro_message message = {text, 360};
 	environment(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
@@ -114,124 +114,124 @@ static bool sibling(const char* path, const char* extension, char* out, size_t s
 #define FILTER_STEPS { { "60%", NULL }, { "5%", NULL }, { "10%", NULL }, { "15%", NULL }, { "20%", NULL }, { "25%", NULL }, { "30%", NULL }, { "35%", NULL }, { "40%", NULL }, { "45%", NULL }, { "50%", NULL }, { "55%", NULL }, { "65%", NULL }, { "70%", NULL }, { "75%", NULL }, { "80%", NULL }, { "85%", NULL }, { "90%", NULL }, { "95%", NULL }, { NULL, NULL } }
 
 static struct retro_core_option_v2_definition optionDefinitions[] = {
-	{ "armgen_mode", "Mode", NULL,
+	{ "arq_gen_mode", "Mode", NULL,
 		"Exact runs as ares does, clock for clock. Balanced gives the same results, bringing the parts of "
 		"the console up to date only when the CPU can see them; faster. Fast lets the sound CPU run in "
 		"batches, fastest; its timing differences are too small to see or hear. Saved states load in any "
 		"mode. (So far only the Mega Drive's Balanced and Fast differ from Exact.)",
 		NULL, "system", { { "Fast", NULL }, { "Balanced", NULL }, { "Exact", NULL }, { NULL, NULL } }, "Fast" },
-	{ "armgen_threads", "Fast Mode Threads", NULL,
+	{ "arq_gen_threads", "Fast Mode Threads", NULL,
 		"Fast mode's picture drawn on a thread of its own, as the device's cores allow. Off keeps it on the "
 		"main thread, for devices whose cores are busy.",
 		NULL, "system", { { "On", NULL }, { "Off", NULL }, { NULL, NULL } }, "On" },
-	{ "armgen_region", "Region", NULL,
+	{ "arq_gen_region", "Region", NULL,
 		"The console's region: NTSC-U and NTSC-J at 60 frames a second, PAL at 50. Auto follows the game. "
 		"Changing it restarts the game.",
 		NULL, "system", { { "Auto", NULL }, { "NTSC-U", NULL }, { "NTSC-J", NULL }, { "PAL", NULL }, { NULL, NULL } }, "Auto" },
-	{ "armgen_ms_model", "Master System Model", NULL,
+	{ "arq_gen_ms_model", "Master System Model", NULL,
 		"The console Master System games run on. The Mark III and first Master System have the first VDP, "
 		"with its quirks. Changing it restarts the game.",
 		NULL, "system", { { "Master System", NULL }, { "Master System II", NULL }, { "Mark III", NULL }, { NULL, NULL } }, "Master System" },
-	{ "armgen_bios", "Master System and Game Gear BIOS", NULL,
+	{ "arq_gen_bios", "Master System and Game Gear BIOS", NULL,
 		"The console's own startup from the system folder (bios_U.sms, bios_E.sms or bios_J.sms by region, "
 		"bios.sms, bios.gg) before the game. Changing it restarts the game.",
 		NULL, "system", { { "Off", NULL }, { "On", NULL }, { NULL, NULL } }, "Off" },
-	{ "armgen_tmss", "Mega Drive TMSS", NULL,
+	{ "arq_gen_tmss", "Mega Drive TMSS", NULL,
 		"A later Mega Drive's startup screen (bios_MD.bin from the system folder) before the game, as the "
 		"consoles that check for the licence show it. Changing it restarts the game.",
 		NULL, "system", { { "Off", NULL }, { "On", NULL }, { NULL, NULL } }, "Off" },
-	{ "armgen_cpu_clock", "CPU Clock", NULL,
+	{ "arq_gen_cpu_clock", "CPU Clock", NULL,
 		"The main CPU's speed (the 68000, or the Z80 of the 8-bit systems) against the console's: faster "
 		"for games that slow down, slower for those that run too fast. Everything else keeps the console's "
 		"time. Not as the console is: a few games depend on the CPU's speed, so set it to 100% for them.",
 		NULL, "system", { { "100%", NULL }, { "25%", NULL }, { "50%", NULL }, { "75%", NULL }, { "125%", NULL }, { "150%", NULL }, { "175%", NULL }, { "200%", NULL }, { "225%", NULL }, { "250%", NULL }, { "275%", NULL }, { "300%", NULL }, { "325%", NULL }, { "350%", NULL }, { "375%", NULL }, { "400%", NULL }, { NULL, NULL } }, "100%" },
-	{ "armgen_lock_on", "Lock-On Cartridge", NULL,
+	{ "arq_gen_lock_on", "Lock-On Cartridge", NULL,
 		"A Mega Drive game played under a cartridge plugged in on top: a lock-on cartridge (its ROM as "
 		"sk.bin in the system folder, and its second chip as sk2chip.bin for the game that uses it), or an "
 		"Action Replay (areplay.bin), whose menu comes first. Changing it restarts the game.",
 		NULL, "system", { { "Off", NULL }, { "On", "Lock-on cartridge (sk.bin)" }, { "Action Replay", "Action Replay (areplay.bin)" }, { NULL, NULL } }, "Off" },
-	{ "armgen_replay_switch", "Action Replay Switch", NULL,
+	{ "arq_gen_replay_switch", "Action Replay Switch", NULL,
 		"The Action Replay's switch: the codes entered in its menu are in the game while it is On.",
 		NULL, "system", { { "On", NULL }, { "Off", NULL }, { NULL, NULL } }, "On" },
-	{ "armgen_cd_ram_cart", "Mega CD RAM Cartridge", NULL,
+	{ "arq_gen_cd_ram_cart", "Mega CD RAM Cartridge", NULL,
 		"A backup RAM cartridge (512 KiB) in the slot when a disc is played alone, kept in scd_cart.brm in "
 		"the save folder for every game, as the one cartridge is. Changing it restarts the game.",
 		NULL, "system", { { "Off", NULL }, { "On", NULL }, { NULL, NULL } }, "Off" },
-	{ "armgen_cd_bram", "Mega CD Backup RAM", NULL,
+	{ "arq_gen_cd_bram", "Mega CD Backup RAM", NULL,
 		"The Mega CD's own save memory kept for each game, or one for each BIOS region shared by every "
 		"game (scd_U.brm, scd_E.brm or scd_J.brm in the save folder), as the console has it. Changing it "
 		"restarts the game.",
 		NULL, "system", { { "Per game", NULL }, { "Per BIOS", NULL }, { NULL, NULL } }, "Per game" },
-	{ "armgen_borders", "Borders", NULL,
+	{ "arq_gen_borders", "Borders", NULL,
 		"The border round the picture, as a TV showed some of it: all of it, or only above and below or at "
 		"the sides.",
 		NULL, "video", { { "Hidden", NULL }, { "Top and bottom", NULL }, { "Sides", NULL }, { "Shown", NULL }, { NULL, NULL } }, "Hidden" },
-	{ "armgen_left_bar", "Master System Left Bar", NULL,
+	{ "arq_gen_left_bar", "Master System Left Bar", NULL,
 		"The blank column many Master System games leave on the left when they scroll, hidden, or both "
 		"sides cut to keep the picture centred.",
 		NULL, "video", { { "Shown", NULL }, { "Left", "Hidden" }, { "Both sides", "Hidden, both sides" }, { NULL, NULL } }, "Shown" },
-	{ "armgen_gg_extended", "Game Gear Wider Screen", NULL,
+	{ "arq_gen_gg_extended", "Game Gear Wider Screen", NULL,
 		"The Game Gear's whole picture, 256 by 192, of which its screen shows the middle.",
 		NULL, "video", { { "Off", NULL }, { "On", NULL }, { NULL, NULL } }, "Off" },
-	{ "armgen_aspect", "Aspect Ratio", NULL,
+	{ "arq_gen_aspect", "Aspect Ratio", NULL,
 		"The console's own pixel shape, 4:3 as a TV showed it, or square pixels.",
 		NULL, "video", { { "Pixel shape", "Console pixels" }, { "4:3", NULL }, { "1:1", "Square pixels" }, { NULL, NULL } }, "Pixel shape" },
-	{ "armgen_3d", "3-D Glasses", NULL,
+	{ "arq_gen_3d", "3-D Glasses", NULL,
 		"A 3-D Master System game's frames for one eye only, the other's left out (they come in turn, and "
 		"flicker without the glasses), or all of them.",
 		NULL, "video", { { "One eye", NULL }, { "Other eye", NULL }, { "Both eyes", NULL }, { NULL, NULL } }, "One eye" },
-	{ "armgen_lcd_ghosting", "LCD Ghosting", NULL,
+	{ "arq_gen_lcd_ghosting", "LCD Ghosting", NULL,
 		"Each frame blended with the one before, as the Game Gear's and Nomad's slow screens showed them.",
 		NULL, "video", { { "Off", NULL }, { "On", NULL }, { NULL, NULL } }, "Off" },
-	{ "armgen_ntsc_filter", "NTSC Filter", NULL,
+	{ "arq_gen_ntsc_filter", "NTSC Filter", NULL,
 		"The picture as a TV made it from the console's composite or S-Video signal: colours bleeding "
 		"into each other, which some games' dithering counts on.",
 		NULL, "video", { { "Off", NULL }, { "Composite", NULL }, { "S-Video", NULL }, { NULL, NULL } }, "Off" },
-	{ "armgen_interlace", "Interlace Mode 2", NULL,
+	{ "arq_gen_interlace", "Interlace Mode 2", NULL,
 		"The Mega Drive's double-resolution interlaced mode: both fields woven together, or the one drawn last.",
 		NULL, "video", { { "Double field", NULL }, { "Single field", NULL }, { NULL, NULL } }, "Double field" },
-	{ "armgen_psg_volume", "PSG Volume", NULL, "The SN76489's volume.", NULL, "audio", PERCENTS, "100%" },
-	{ "armgen_fm_volume", "FM Volume", NULL, "The YM2612's (or the Master System's YM2413's) volume.", NULL, "audio", PERCENTS, "100%" },
-	{ "armgen_cd_volume", "CD Volume", NULL, "The Mega CD's PCM chip and its CD audio, and an MD+ game's tracks.", NULL, "audio", PERCENTS, "100%" },
-	{ "armgen_pwm_volume", "PWM Volume", NULL, "The 32X's sound.", NULL, "audio", PERCENTS, "100%" },
-	{ "armgen_audio_filter", "Audio Filter", NULL,
+	{ "arq_gen_psg_volume", "PSG Volume", NULL, "The SN76489's volume.", NULL, "audio", PERCENTS, "100%" },
+	{ "arq_gen_fm_volume", "FM Volume", NULL, "The YM2612's (or the Master System's YM2413's) volume.", NULL, "audio", PERCENTS, "100%" },
+	{ "arq_gen_cd_volume", "CD Volume", NULL, "The Mega CD's PCM chip and its CD audio, and an MD+ game's tracks.", NULL, "audio", PERCENTS, "100%" },
+	{ "arq_gen_pwm_volume", "PWM Volume", NULL, "The 32X's sound.", NULL, "audio", PERCENTS, "100%" },
+	{ "arq_gen_audio_filter", "Audio Filter", NULL,
 		"A low-pass filter that softens the chips' sharp edges, or an equaliser of three bands.",
 		NULL, "audio", { { "Off", NULL }, { "Low-pass", NULL }, { "EQ", NULL }, { NULL, NULL } }, "Off" },
-	{ "armgen_lowpass", "Low-Pass Strength", NULL, "How much the low-pass filter softens.", NULL, "audio", FILTER_STEPS, "60%" },
-	{ "armgen_eq_low", "EQ Low", NULL, "The equaliser's bass.", NULL, "audio", CHANNEL_PERCENTS, "100%" },
-	{ "armgen_eq_mid", "EQ Mid", NULL, "The equaliser's middle.", NULL, "audio", CHANNEL_PERCENTS, "100%" },
-	{ "armgen_eq_high", "EQ High", NULL, "The equaliser's treble.", NULL, "audio", CHANNEL_PERCENTS, "100%" },
-	{ "armgen_mono", "Mono", NULL, "Both speakers the same.", NULL, "audio", { { "Off", NULL }, { "On", NULL }, { NULL, NULL } }, "Off" },
-	{ "armgen_vgm", "VGM Log", NULL,
+	{ "arq_gen_lowpass", "Low-Pass Strength", NULL, "How much the low-pass filter softens.", NULL, "audio", FILTER_STEPS, "60%" },
+	{ "arq_gen_eq_low", "EQ Low", NULL, "The equaliser's bass.", NULL, "audio", CHANNEL_PERCENTS, "100%" },
+	{ "arq_gen_eq_mid", "EQ Mid", NULL, "The equaliser's middle.", NULL, "audio", CHANNEL_PERCENTS, "100%" },
+	{ "arq_gen_eq_high", "EQ High", NULL, "The equaliser's treble.", NULL, "audio", CHANNEL_PERCENTS, "100%" },
+	{ "arq_gen_mono", "Mono", NULL, "Both speakers the same.", NULL, "audio", { { "Off", NULL }, { "On", NULL }, { NULL, NULL } }, "Off" },
+	{ "arq_gen_vgm", "VGM Log", NULL,
 		"The music recorded as the game writes it to the PSG, YM2612 and YM2413, into a .vgm file in the save "
 		"folder (named for the game and the time it starts), until this is turned Off again.",
 		NULL, "audio", { { "Off", NULL }, { "On", NULL }, { NULL, NULL } }, "Off" },
-	CHANNEL("armgen_psg_0", "PSG Tone 1", "channels"), CHANNEL("armgen_psg_1", "PSG Tone 2", "channels"),
-	CHANNEL("armgen_psg_2", "PSG Tone 3", "channels"), CHANNEL("armgen_psg_3", "PSG Noise", "channels"),
-	CHANNEL("armgen_fm_0", "YM2612 Channel 1", "channels"), CHANNEL("armgen_fm_1", "YM2612 Channel 2", "channels"),
-	CHANNEL("armgen_fm_2", "YM2612 Channel 3", "channels"), CHANNEL("armgen_fm_3", "YM2612 Channel 4", "channels"),
-	CHANNEL("armgen_fm_4", "YM2612 Channel 5", "channels"), CHANNEL("armgen_fm_5", "YM2612 Channel 6 (and samples)", "channels"),
-	CHANNEL("armgen_opll_0", "YM2413 Channel 1", "channels"), CHANNEL("armgen_opll_1", "YM2413 Channel 2", "channels"),
-	CHANNEL("armgen_opll_2", "YM2413 Channel 3", "channels"), CHANNEL("armgen_opll_3", "YM2413 Channel 4", "channels"),
-	CHANNEL("armgen_opll_4", "YM2413 Channel 5", "channels"), CHANNEL("armgen_opll_5", "YM2413 Channel 6", "channels"),
-	CHANNEL("armgen_opll_6", "YM2413 Channel 7 (or bass drum)", "channels"), CHANNEL("armgen_opll_7", "YM2413 Channel 8 (or hi-hat and snare)", "channels"),
-	CHANNEL("armgen_opll_8", "YM2413 Channel 9 (or tom and cymbal)", "channels"),
-	{ "armgen_pad", "Mega Drive Pads", NULL,
+	CHANNEL("arq_gen_psg_0", "PSG Tone 1", "channels"), CHANNEL("arq_gen_psg_1", "PSG Tone 2", "channels"),
+	CHANNEL("arq_gen_psg_2", "PSG Tone 3", "channels"), CHANNEL("arq_gen_psg_3", "PSG Noise", "channels"),
+	CHANNEL("arq_gen_fm_0", "YM2612 Channel 1", "channels"), CHANNEL("arq_gen_fm_1", "YM2612 Channel 2", "channels"),
+	CHANNEL("arq_gen_fm_2", "YM2612 Channel 3", "channels"), CHANNEL("arq_gen_fm_3", "YM2612 Channel 4", "channels"),
+	CHANNEL("arq_gen_fm_4", "YM2612 Channel 5", "channels"), CHANNEL("arq_gen_fm_5", "YM2612 Channel 6 (and samples)", "channels"),
+	CHANNEL("arq_gen_opll_0", "YM2413 Channel 1", "channels"), CHANNEL("arq_gen_opll_1", "YM2413 Channel 2", "channels"),
+	CHANNEL("arq_gen_opll_2", "YM2413 Channel 3", "channels"), CHANNEL("arq_gen_opll_3", "YM2413 Channel 4", "channels"),
+	CHANNEL("arq_gen_opll_4", "YM2413 Channel 5", "channels"), CHANNEL("arq_gen_opll_5", "YM2413 Channel 6", "channels"),
+	CHANNEL("arq_gen_opll_6", "YM2413 Channel 7 (or bass drum)", "channels"), CHANNEL("arq_gen_opll_7", "YM2413 Channel 8 (or hi-hat and snare)", "channels"),
+	CHANNEL("arq_gen_opll_8", "YM2413 Channel 9 (or tom and cymbal)", "channels"),
+	{ "arq_gen_pad", "Mega Drive Pads", NULL,
 		"The pads in both ports when the frontend asks for a plain one: six buttons, or three, which a few "
 		"games need.",
 		NULL, "input", { { "6-Button", NULL }, { "3-Button", NULL }, { NULL, NULL } }, "6-Button" },
-	{ "armgen_mouse_invert", "Mouse Up and Down", NULL, "The mouse's up and down as they are, or the other way round.",
+	{ "arq_gen_mouse_invert", "Mouse Up and Down", NULL, "The mouse's up and down as they are, or the other way round.",
 		NULL, "input", { { "Normal", NULL }, { "Inverted", NULL }, { NULL, NULL } }, "Normal" },
-	{ "armgen_crosshair", "Light Gun Crosshair", NULL, "A crosshair where the Light Phaser points.",
+	{ "arq_gen_crosshair", "Light Gun Crosshair", NULL, "A crosshair where the Light Phaser points.",
 		NULL, "input", { { "Off", NULL }, { "On", NULL }, { NULL, NULL } }, "Off" },
-	{ "armgen_gun_offset_x", "Light Gun Offset Across", NULL,
+	{ "arq_gen_gun_offset_x", "Light Gun Offset Across", NULL,
 		"Where a Mega Drive light gun's shots land against where it points, in steps of two pixels: for a "
 		"game whose shots land to one side.",
 		NULL, "input", { { "0", NULL }, { "-8", NULL }, { "-6", NULL }, { "-4", NULL }, { "-2", NULL }, { "-1", NULL }, { "1", NULL }, { "2", NULL }, { "4", NULL }, { "6", NULL }, { "8", NULL }, { NULL, NULL } }, "0" },
-	{ "armgen_gun_offset_y", "Light Gun Offset Down", NULL,
+	{ "arq_gen_gun_offset_y", "Light Gun Offset Down", NULL,
 		"The same, in lines, for a game whose shots land above or below.",
 		NULL, "input", { { "0", NULL }, { "-16", NULL }, { "-8", NULL }, { "-4", NULL }, { "-2", NULL }, { "2", NULL }, { "4", NULL }, { "8", NULL }, { "16", NULL }, { NULL, NULL } }, "0" },
-	{ "armgen_paddle_speed", "Paddle and Sports Pad Speed", NULL, "How far a turn of the stick or a move of the mouse turns the paddle or rolls the Sports Pad.",
+	{ "arq_gen_paddle_speed", "Paddle and Sports Pad Speed", NULL, "How far a turn of the stick or a move of the mouse turns the paddle or rolls the Sports Pad.",
 		NULL, "input", { { "100%", NULL }, { "25%", NULL }, { "50%", NULL }, { "75%", NULL }, { "150%", NULL }, { "200%", NULL }, { "300%", NULL }, { NULL, NULL } }, "100%" },
 	{ NULL, NULL, NULL, NULL, NULL, NULL, { { NULL, NULL } }, NULL },
 };
@@ -275,42 +275,42 @@ static int percent(const char* key) {
 
 static void readOptions(void) {
 	optionsRefresh(environment);
-	armgenMode = optionIs(environment, "armgen_mode", "Exact") ? MODE_EXACT : optionIs(environment, "armgen_mode", "Balanced") ? MODE_BALANCED : MODE_FAST;
-	mdRenderThreads(!optionIs(environment, "armgen_threads", "Off"));
-	psgVolume = percent("armgen_psg_volume") / 100.0;
-	fmVolume = percent("armgen_fm_volume") / 100.0;
-	cdVolume = percent("armgen_cd_volume") / 100.0;
-	pwmVolume = percent("armgen_pwm_volume") / 100.0;
-	bordersMode = optionIs(environment, "armgen_borders", "Top and bottom") ? 1 : optionIs(environment, "armgen_borders", "Sides") ? 2
-	              : optionIs(environment, "armgen_borders", "Shown") ? 3 : 0;
-	leftBar = optionIs(environment, "armgen_left_bar", "Left") ? 1 : optionIs(environment, "armgen_left_bar", "Both sides") ? 2 : 0;
-	ggExtended = optionIs(environment, "armgen_gg_extended", "On");
-	singleField = optionIs(environment, "armgen_interlace", "Single field");
-	aspect = optionIs(environment, "armgen_aspect", "4:3") ? 1 : optionIs(environment, "armgen_aspect", "1:1") ? 2 : 0;
-	lcdGhosting = optionIs(environment, "armgen_lcd_ghosting", "On");
-	ntscFilter = optionIs(environment, "armgen_ntsc_filter", "Composite") ? COMPOSITE : optionIs(environment, "armgen_ntsc_filter", "S-Video") ? COMPOSITE_SVIDEO : COMPOSITE_OFF;
-	audioFilter = optionIs(environment, "armgen_audio_filter", "Low-pass") ? 1 : optionIs(environment, "armgen_audio_filter", "EQ") ? 2 : 0;
-	lowpass = percent("armgen_lowpass") / 100.0;
-	eqLow = percent("armgen_eq_low") / 100.0;
-	eqMid = percent("armgen_eq_mid") / 100.0;
-	eqHigh = percent("armgen_eq_high") / 100.0;
-	mono = optionIs(environment, "armgen_mono", "On");
-	invertMouse = optionIs(environment, "armgen_mouse_invert", "Inverted");
-	crosshair = optionIs(environment, "armgen_crosshair", "On");
-	paddleSpeed = percent("armgen_paddle_speed") / 100.0;
-	sixButtons = !optionIs(environment, "armgen_pad", "3-Button");
-	vgmWanted = optionIs(environment, "armgen_vgm", "On");
-	cpuQuarters = percent("armgen_cpu_clock") / 25;
-	replaySwitch = !optionIs(environment, "armgen_replay_switch", "Off");
-	eyeShown = optionIs(environment, "armgen_3d", "Both eyes") ? -1 : optionIs(environment, "armgen_3d", "Other eye") ? 1 : 0;
-	const char* offset = optionValue(environment, "armgen_gun_offset_x");
+	arq_genMode = optionIs(environment, "arq_gen_mode", "Exact") ? MODE_EXACT : optionIs(environment, "arq_gen_mode", "Balanced") ? MODE_BALANCED : MODE_FAST;
+	mdRenderThreads(!optionIs(environment, "arq_gen_threads", "Off"));
+	psgVolume = percent("arq_gen_psg_volume") / 100.0;
+	fmVolume = percent("arq_gen_fm_volume") / 100.0;
+	cdVolume = percent("arq_gen_cd_volume") / 100.0;
+	pwmVolume = percent("arq_gen_pwm_volume") / 100.0;
+	bordersMode = optionIs(environment, "arq_gen_borders", "Top and bottom") ? 1 : optionIs(environment, "arq_gen_borders", "Sides") ? 2
+	              : optionIs(environment, "arq_gen_borders", "Shown") ? 3 : 0;
+	leftBar = optionIs(environment, "arq_gen_left_bar", "Left") ? 1 : optionIs(environment, "arq_gen_left_bar", "Both sides") ? 2 : 0;
+	ggExtended = optionIs(environment, "arq_gen_gg_extended", "On");
+	singleField = optionIs(environment, "arq_gen_interlace", "Single field");
+	aspect = optionIs(environment, "arq_gen_aspect", "4:3") ? 1 : optionIs(environment, "arq_gen_aspect", "1:1") ? 2 : 0;
+	lcdGhosting = optionIs(environment, "arq_gen_lcd_ghosting", "On");
+	ntscFilter = optionIs(environment, "arq_gen_ntsc_filter", "Composite") ? COMPOSITE : optionIs(environment, "arq_gen_ntsc_filter", "S-Video") ? COMPOSITE_SVIDEO : COMPOSITE_OFF;
+	audioFilter = optionIs(environment, "arq_gen_audio_filter", "Low-pass") ? 1 : optionIs(environment, "arq_gen_audio_filter", "EQ") ? 2 : 0;
+	lowpass = percent("arq_gen_lowpass") / 100.0;
+	eqLow = percent("arq_gen_eq_low") / 100.0;
+	eqMid = percent("arq_gen_eq_mid") / 100.0;
+	eqHigh = percent("arq_gen_eq_high") / 100.0;
+	mono = optionIs(environment, "arq_gen_mono", "On");
+	invertMouse = optionIs(environment, "arq_gen_mouse_invert", "Inverted");
+	crosshair = optionIs(environment, "arq_gen_crosshair", "On");
+	paddleSpeed = percent("arq_gen_paddle_speed") / 100.0;
+	sixButtons = !optionIs(environment, "arq_gen_pad", "3-Button");
+	vgmWanted = optionIs(environment, "arq_gen_vgm", "On");
+	cpuQuarters = percent("arq_gen_cpu_clock") / 25;
+	replaySwitch = !optionIs(environment, "arq_gen_replay_switch", "Off");
+	eyeShown = optionIs(environment, "arq_gen_3d", "Both eyes") ? -1 : optionIs(environment, "arq_gen_3d", "Other eye") ? 1 : 0;
+	const char* offset = optionValue(environment, "arq_gen_gun_offset_x");
 	gunOffsetX = offset ? atoi(offset) : 0;
-	offset = optionValue(environment, "armgen_gun_offset_y");
+	offset = optionValue(environment, "arq_gen_gun_offset_y");
 	gunOffsetY = offset ? atoi(offset) : 0;
-	static const char* const psgKeys[] = {"armgen_psg_0", "armgen_psg_1", "armgen_psg_2", "armgen_psg_3"};
-	static const char* const fmKeys[] = {"armgen_fm_0", "armgen_fm_1", "armgen_fm_2", "armgen_fm_3", "armgen_fm_4", "armgen_fm_5"};
-	static const char* const opllKeys[] = {"armgen_opll_0", "armgen_opll_1", "armgen_opll_2", "armgen_opll_3", "armgen_opll_4",
-	                                       "armgen_opll_5", "armgen_opll_6", "armgen_opll_7", "armgen_opll_8"};
+	static const char* const psgKeys[] = {"arq_gen_psg_0", "arq_gen_psg_1", "arq_gen_psg_2", "arq_gen_psg_3"};
+	static const char* const fmKeys[] = {"arq_gen_fm_0", "arq_gen_fm_1", "arq_gen_fm_2", "arq_gen_fm_3", "arq_gen_fm_4", "arq_gen_fm_5"};
+	static const char* const opllKeys[] = {"arq_gen_opll_0", "arq_gen_opll_1", "arq_gen_opll_2", "arq_gen_opll_3", "arq_gen_opll_4",
+	                                       "arq_gen_opll_5", "arq_gen_opll_6", "arq_gen_opll_7", "arq_gen_opll_8"};
 	for (int n = 0; n < 4; ++n) {
 		psgGains[n] = (u8) percent(psgKeys[n]);
 	}
@@ -1380,7 +1380,7 @@ static void addCheat(const char* code) {
 	bool ok = megaDrive() ? mdCheat(code, &cheat) : msCheat(code, &cheat, &compare);
 	if (!ok) {
 		if (logPrintf) {
-			logPrintf(RETRO_LOG_WARN, "armGEN: can't read the cheat %s\n", code);
+			logPrintf(RETRO_LOG_WARN, "arqGEN: can't read the cheat %s\n", code);
 		}
 		return;
 	}
@@ -1651,7 +1651,7 @@ void retro_deinit(void) {
 
 void retro_get_system_info(struct retro_system_info* info) {
 	memset(info, 0, sizeof(*info));
-	info->library_name = "armGEN";
+	info->library_name = "arqGEN";
 	info->library_version = "1.0";
 	info->valid_extensions = "md|gen|bin|smd|32x|cue|chd|iso|m3u|sms|gg|sg|sc";
 	info->need_fullpath = true;
@@ -1702,19 +1702,19 @@ static u8* msBios(int region, size_t* size) {
 
 static bool loadMd(void) {
 	int region = -1;
-	if (optionIs(environment, "armgen_region", "NTSC-U")) {
+	if (optionIs(environment, "arq_gen_region", "NTSC-U")) {
 		region = MD_NTSC_U;
-	} else if (optionIs(environment, "armgen_region", "NTSC-J")) {
+	} else if (optionIs(environment, "arq_gen_region", "NTSC-J")) {
 		region = MD_NTSC_J;
-	} else if (optionIs(environment, "armgen_region", "PAL")) {
+	} else if (optionIs(environment, "arq_gen_region", "PAL")) {
 		region = MD_PAL;
 	}
 	systemKind = SYSTEM_MD;
-	mdSetRamCart(optionIs(environment, "armgen_cd_ram_cart", "On"));
+	mdSetRamCart(optionIs(environment, "arq_gen_cd_ram_cart", "On"));
 	plugged[0] = deviceFor(0), plugged[1] = deviceFor(1);
 	mdSetPads(plugged[0], plugged[1]);
 	size_t size = 0;
-	u8* tmss = optionIs(environment, "armgen_tmss", "On") ? systemFile("bios_MD.bin", &size) : NULL;
+	u8* tmss = optionIs(environment, "arq_gen_tmss", "On") ? systemFile("bios_MD.bin", &size) : NULL;
 	mdSetTmss(tmss && size >= 2048);
 	mdSetTmssRom(tmss && size >= 2048 ? tmss : NULL);
 	free(tmss);
@@ -1807,7 +1807,7 @@ static bool loadMd(void) {
 	if (!mdLoad(game, gameSize, name, region)) {
 		return false;
 	}
-	if (optionIs(environment, "armgen_lock_on", "On") && !(gameSize >= 0x130 && !memcmp(game + 0x120, "SONIC & KNUCKLES", 16))) {
+	if (optionIs(environment, "arq_gen_lock_on", "On") && !(gameSize >= 0x130 && !memcmp(game + 0x120, "SONIC & KNUCKLES", 16))) {
 		size_t topSize = 0, chipSize = 0;
 		u8* top = systemFile("sk.bin", &topSize);
 		u8* chip = systemFile("sk2chip.bin", &chipSize);
@@ -1818,7 +1818,7 @@ static bool loadMd(void) {
 		}
 		free(top), free(chip);
 	}
-	if (optionIs(environment, "armgen_lock_on", "Action Replay")) {
+	if (optionIs(environment, "arq_gen_lock_on", "Action Replay")) {
 		size_t size = 0;
 		u8* rom = systemFile("areplay.bin", &size);
 		if (!rom || !mdActionReplay(rom, size)) {
@@ -1835,22 +1835,22 @@ static bool loadMs(void) {
 	struct MsGame identity;
 	msIdentify(game, gameSize, gg, hasExtension(gamePath, "sms"), &identity);
 	int region = msRegion(identity.regions);
-	if (optionIs(environment, "armgen_region", "NTSC-U")) {
+	if (optionIs(environment, "arq_gen_region", "NTSC-U")) {
 		region = MS_NTSC_U;
-	} else if (optionIs(environment, "armgen_region", "NTSC-J")) {
+	} else if (optionIs(environment, "arq_gen_region", "NTSC-J")) {
 		region = MS_NTSC_J;
-	} else if (optionIs(environment, "armgen_region", "PAL")) {
+	} else if (optionIs(environment, "arq_gen_region", "PAL")) {
 		region = MS_PAL;
 	}
 	int model = gg ? MS_GAME_GEAR : MS_MASTER_SYSTEM_I;
-	if (!gg && optionIs(environment, "armgen_ms_model", "Master System II")) {
+	if (!gg && optionIs(environment, "arq_gen_ms_model", "Master System II")) {
 		model = MS_MASTER_SYSTEM_II;
-	} else if (!gg && optionIs(environment, "armgen_ms_model", "Mark III")) {
+	} else if (!gg && optionIs(environment, "arq_gen_ms_model", "Mark III")) {
 		model = MS_MARK_III;
 	}
 	size_t size = 0;
 	u8* bios = NULL;
-	if (optionIs(environment, "armgen_bios", "On")) {
+	if (optionIs(environment, "arq_gen_bios", "On")) {
 		bios = gg ? systemFile("bios.gg", &size) : msBios(region, &size);
 	}
 	msSetBios(bios, size);
@@ -1871,7 +1871,7 @@ static bool loadSg(void) {
 	systemKind = hasExtension(gamePath, "sc") ? SYSTEM_SC : SYSTEM_SG;
 	sgSetModel(systemKind == SYSTEM_SC ? SG_SC3000 : SG_SG1000);
 	sg.psgSample = psgMono;
-	return sgLoad(game, gameSize, optionIs(environment, "armgen_region", "PAL") ? SG_PAL : SG_NTSC);
+	return sgLoad(game, gameSize, optionIs(environment, "arq_gen_region", "PAL") ? SG_PAL : SG_NTSC);
 }
 
 // The Mega CD's backup RAM kept for each BIOS region in the save folder, read at loading and written at
@@ -2004,7 +2004,7 @@ bool retro_load_game(const struct retro_game_info* info) {
 	previousWidth = previousHeight = 0;
 	environment(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) (megaDrive ? mdDescriptors : systemKind == SYSTEM_SG || systemKind == SYSTEM_SC ? sgDescriptors : msDescriptors));
 	giveControllerInfo();
-	if (systemKind == SYSTEM_MCD && optionIs(environment, "armgen_cd_bram", "Per BIOS")) {
+	if (systemKind == SYSTEM_MCD && optionIs(environment, "arq_gen_cd_bram", "Per BIOS")) {
 		biosBram(true);
 	}
 	ramCartFile(true);

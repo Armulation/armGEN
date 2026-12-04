@@ -2,7 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-// z80fuzz seed instructions: armGEN's Z80 run on random memory (z80bus.h), printing its registers
+// z80fuzz seed instructions: arqGEN's Z80 run on random memory (z80bus.h), printing its registers
 // and a hash of everything it did, to compare with ares's Z80 doing the same (tools/ref/z80ref.cpp).
 // TRACE=from prints every instruction from that one on.
 #include "../src/z80.h"

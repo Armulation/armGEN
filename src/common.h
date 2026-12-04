@@ -3,8 +3,8 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  * Ported from ares (ISC); see LICENSES/ISC-ares.txt. */
-#ifndef ARMGEN_COMMON_H
-#define ARMGEN_COMMON_H
+#ifndef ARQ_GEN_COMMON_H
+#define ARQ_GEN_COMMON_H
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -56,7 +56,7 @@ extern void (*soundWrite)(int chip, u8 address, u8 data);
 // brought up to date when they look (Balanced); or with the shortcuts a player can't notice (Fast). Not in
 // a state: a state from one loads in the others.
 enum { MODE_EXACT, MODE_BALANCED, MODE_FAST };
-extern u8 armgenMode;
+extern u8 arq_genMode;
 
 static inline void threadFrequency(struct Thread* t, double frequency) {
 	t->scalar = THREAD_SECOND / (u64) (frequency + 0.5);
